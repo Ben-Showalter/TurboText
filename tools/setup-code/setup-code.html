@@ -16,7 +16,7 @@
   - Nothing is stored. Closing or reloading the page forgets everything.
 
   TurboText copy of TurboType's page (github.com/Ben-Showalter/TurboType, branch
-  claude/fireworks-voice, tools/setup-code/): makes the voice-typing setup code (the DeepInfra
+  claude/fireworks-voice, tools/setup-code/): makes the voice-typing setup code (the voice
   API key, hidden in the link, see encodeKey). Changed for TurboText: appName and the first step
   only. The link is unchanged (scheme turbotype, same MASK), so the same code sets up TurboType,
   TurboVoice, TurboText and TurboTranslate. Build: python3 build.py  ->  setup-code.html next to build.py.
@@ -107,7 +107,7 @@ var CONFIG = {
   scheme: 'turbotype',               // link becomes  turbotype:add?v=1&...
   fileName: 'turbotype-setup',       // saved image: turbotype-setup-<label>.png
   labelFields: [],                   // no label fields: the QR label is just "TurboText"
-  hint: 'Get the key at deepinfra.com: Dashboard, API Keys.',
+  hint: 'The API key from your voice service (see the README).',
   steps: [                           // instructions shown under the QR code (HTML allowed)
     'On the phone: open <strong>TurboText › Settings › Advanced › Voice Key › Scan QR setup code</strong>, or hold the mic button while writing and press <strong>OK</strong> when it asks to set it up.',
     'Point the camera at this screen, or send yourself the link and choose <strong>Paste setup link</strong>.',
@@ -117,7 +117,7 @@ var CONFIG = {
   // encode (TurboType addition to the guide template): turns the value into the text that
   // goes in the link, instead of encodeURIComponent.
   fields: [
-    { key: 'k', label: 'DeepInfra API key', type: 'password', secret: true, required: true,
+    { key: 'k', label: 'Voice API key', type: 'password', secret: true, required: true,
       encode: encodeKey }
   ]
 };

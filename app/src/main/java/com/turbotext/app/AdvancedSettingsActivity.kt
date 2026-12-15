@@ -7,6 +7,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.turbotext.app.voice.KeyShare
 import com.turbotext.app.voice.VoiceSettings
 
 class AdvancedSettingsActivity : AppCompatActivity() {
@@ -60,6 +61,8 @@ class AdvancedSettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateVoiceKeyRowLabel()
+        // Another Turbo app or the MDM may have a newer voice setup.
+        KeyShare.syncAsync(this) { changed -> if (changed && !isFinishing) updateVoiceKeyRowLabel() }
         // Back from Accessibility settings: show the new state, and swap
         // the "running" notification in or out to match.
         backgroundHelperRow.text =
@@ -114,7 +117,7 @@ class AdvancedSettingsActivity : AppCompatActivity() {
         MessageCache.clear()
     }
 
-    /** Voice typing and Translate use the DeepInfra key from a setup code (VoiceSetupActivity). */
+    /** Voice typing and Translate use the voice key from a setup code, another Turbo app or the MDM (VoiceSetupActivity). */
     private fun updateVoiceKeyRowLabel() {
         voiceKeyRow.text = "Voice Key: ${if (VoiceSettings.hasApiKey(this)) "Set" else "Not Set"}"
     }

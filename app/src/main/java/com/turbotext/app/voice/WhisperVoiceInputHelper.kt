@@ -26,14 +26,12 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "TurboTextVoice"
 
-/** DeepInfra's own inference endpoint for Whisper large-v3 turbo (its model page's API
- *  example): multipart field `audio`, a Bearer key, JSON with `text` back. The model is in the
- *  address, so no `model` field. */
-internal const val TRANSCRIPTIONS_URL = "https://api.deepinfra.com/v1/inference/openai/whisper-large-v3-turbo"
-internal const val AUDIO_FIELD = "audio"
+/* Where the audio goes (the built-in service, or the server address an MDM set) comes from
+ * VoiceServer: the built-in endpoint takes the multipart field `audio` with the model in the
+ * address; an OpenAI-style server takes `file` plus a `model` field. */
 
 /**
- * Push-to-talk voice input: hold a key to record, release to send the clip to DeepInfra's hosted
+ * Push-to-talk voice input: hold a key to record, release to send the clip to the hosted
  * Whisper API and get text back. Whisper outputs proper punctuation and capitalization on its
  * own, so no extra post-processing is needed for that.
  */
@@ -108,7 +106,9 @@ class WhisperVoiceInputHelper(private val context: Context) {
         mr.release()
         Log.i(TAG, "recording stopped, uploading ${file.length()} bytes")
 
-        val apiKey = VoiceSettings.getApiKey(context)
+        val setup = VoiceSettings.current(context)
+        val apiKey = setup.key
+        val target = VoiceServer.transcription(setup)
         if (apiKey.isBlank()) {
             onError("No voice key")
             file.delete()
@@ -135,16 +135,17 @@ class WhisperVoiceInputHelper(private val context: Context) {
             }
 
             try {
-                val requestBody = MultipartBody.Builder()
+                val form = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart(
-                        AUDIO_FIELD, uploadFile.name,
+                        target.audioField, uploadFile.name,
                         uploadFile.asRequestBody("audio/m4a".toMediaTypeOrNull())
                     )
-                    .build()
+                target.model?.let { form.addFormDataPart("model", it) }
+                val requestBody = form.build()
 
                 val request = Request.Builder()
-                    .url(TRANSCRIPTIONS_URL)
+                    .url(target.url)
                     .addHeader("Authorization", "Bearer $apiKey")
                     .post(requestBody)
                     .build()
@@ -153,6 +154,8 @@ class WhisperVoiceInputHelper(private val context: Context) {
                     val bodyStr = response.body?.string() ?: ""
                     if (!response.isSuccessful) {
                         Log.e(TAG, "voice service error ${response.code}")
+                        // A refused key: maybe another Turbo app has a newer one.
+                        if (response.code == 401 || response.code == 403) KeyShare.syncAsync(context, force = true)
                         val message = when (response.code) {
                             401, 403 -> "Voice key not accepted"
                             402 -> "Voice credit used up"

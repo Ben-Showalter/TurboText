@@ -27,6 +27,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.turbotext.app.scan.ScanQrActivity
 import com.turbotext.app.voice.SetupCode
+import com.turbotext.app.voice.KeyShare
 import com.turbotext.app.voice.VoiceSettings
 
 /**
@@ -80,6 +81,8 @@ class VoiceSetupActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        // Another Turbo app or the MDM may have a newer voice setup.
+        KeyShare.syncAsync(this) { changed -> if (changed && !isFinishing) refresh() }
     }
 
     private fun refresh() {

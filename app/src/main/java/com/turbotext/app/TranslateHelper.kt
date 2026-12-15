@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.turbotext.app.voice.KeyShare
+import com.turbotext.app.voice.VoiceServer
 import com.turbotext.app.voice.VoiceSettings
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -16,11 +18,8 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "TurboTextTranslate"
 
-/** DeepInfra's OpenAI-style chat endpoint, with the same key as voice typing. */
-internal const val CHAT_URL = "https://api.deepinfra.com/v1/openai/chat/completions"
-
-/** The same model Groq ran (OpenAI's open-weight gpt-oss 20B), as DeepInfra names it. */
-internal const val TRANSLATE_MODEL = "openai/gpt-oss-20b"
+/* The chat address and the model come from VoiceServer: the built-in service (the same
+ * gpt-oss 20B model Groq ran) unless an MDM set another server address or model. */
 
 /** Translates message text to English via DeepInfra's chat completions API, with the voice
  *  typing key (VoiceSettings). Was GroqTranslateHelper: same prompt, only the address, the key
@@ -34,7 +33,9 @@ object TranslateHelper {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun translateToEnglish(context: Context, text: String, onResult: (String) -> Unit, onError: (String) -> Unit) {
-        val apiKey = VoiceSettings.getApiKey(context)
+        val setup = VoiceSettings.current(context)
+        val apiKey = setup.key
+        val appContext = context.applicationContext
         if (apiKey.isBlank()) {
             onError("No voice key. Set it up in Settings > Advanced > Voice Key")
             return
@@ -58,13 +59,13 @@ object TranslateHelper {
                     })
                 }
                 val requestBody = JSONObject().apply {
-                    put("model", TRANSLATE_MODEL)
+                    put("model", VoiceServer.translateModel(setup))
                     put("messages", messages)
                     put("temperature", 0.2)
                 }.toString().toRequestBody("application/json".toMediaTypeOrNull())
 
                 val request = Request.Builder()
-                    .url(CHAT_URL)
+                    .url(VoiceServer.chatUrl(setup))
                     .addHeader("Authorization", "Bearer $apiKey")
                     .post(requestBody)
                     .build()
@@ -73,6 +74,7 @@ object TranslateHelper {
                     val bodyStr = response.body?.string() ?: ""
                     if (!response.isSuccessful) {
                         Log.e(TAG, "translate service error ${response.code}")
+                        if (response.code == 401 || response.code == 403) KeyShare.syncAsync(appContext, force = true)
                         val message = when (response.code) {
                             401, 403 -> "Voice key not accepted"
                             402 -> "Voice credit used up"

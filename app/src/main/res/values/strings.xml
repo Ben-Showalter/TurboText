@@ -39,4 +39,15 @@
     <string name="scan_camera_failed">The camera isn\'t available. Close other camera apps and try again.</string>
     <string name="scan_retry">Retry</string>
     <string name="scan_permission_off">Camera access is off. To turn it on: phone Settings, Apps, TurboText, Permissions, select Camera and press OK. Then scan again.</string>
+    <!-- MDM settings (res/xml/app_restrictions.xml) -->
+    <string name="mdm_voice_key">Voice key</string>
+    <string name="mdm_voice_key_info">The voice key, or a setup link. Shared with the other Turbo apps.</string>
+    <string name="mdm_voice_server">Voice server address</string>
+    <string name="mdm_voice_server_info">An OpenAI-style API address, e.g. https://api.example.com/v1. Blank = built-in.</string>
+    <string name="mdm_speech_model">Speech model</string>
+    <string name="mdm_speech_model_info">Speech-to-text model name. Blank = built-in.</string>
+    <string name="mdm_translate_model">Translation model</string>
+    <string name="mdm_translate_model_info">Chat model for translation. Blank = built-in.</string>
+    <string name="mdm_photo_model">Photo model</string>
+    <string name="mdm_photo_model_info">Image-reading chat model for photo translation. Blank = built-in.</string>
 </resources>

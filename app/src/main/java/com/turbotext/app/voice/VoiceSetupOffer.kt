@@ -30,6 +30,8 @@ class VoiceSetupOffer(
 
     /** Shows the offer. Returns nothing; the caller stops starting a recording. */
     fun offer() {
+        // Another Turbo app may have a key; the next press then uses it.
+        KeyShare.syncAsync(activity)
         show(activity.getString(R.string.no_voice_key_offer))
         Toast.makeText(activity, R.string.toast_no_voice_key, Toast.LENGTH_SHORT).show()
         active = true

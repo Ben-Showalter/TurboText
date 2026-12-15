@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Voice settings an MDM can set (Android managed configurations). The same names in every
+     Turbo app (voice/ManagedConfig.kt); never rename them. Blank = no change. -->
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:key="voice_key"
+        android:title="@string/mdm_voice_key"
+        android:description="@string/mdm_voice_key_info"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="voice_server"
+        android:title="@string/mdm_voice_server"
+        android:description="@string/mdm_voice_server_info"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="speech_model"
+        android:title="@string/mdm_speech_model"
+        android:description="@string/mdm_speech_model_info"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="translate_model"
+        android:title="@string/mdm_translate_model"
+        android:description="@string/mdm_translate_model_info"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="photo_model"
+        android:title="@string/mdm_photo_model"
+        android:description="@string/mdm_photo_model_info"
+        android:restrictionType="string"
+        android:defaultValue="" />
+</restrictions>

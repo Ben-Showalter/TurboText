@@ -98,11 +98,30 @@ message that can't be reacted to); Copy is also in Options.
   It comes only from **TurboType's setup code** (`voice/SetupCode`, copied unchanged: `turbotype:add?v=1&k=…`,
   same MASK), scanned (`scan/`, ZXing core) or pasted in `VoiceSetupActivity`. The same code sets up TurboType,
   TurboVoice, TurboText and TurboTranslate, so **never change the scheme or the mask**, and keep reading `v=1`.
-- The key lives only in `VoiceSettings` (private preferences). **Never put it in a file, a log, a notification or
+- The key lives in `VoiceSettings` (private preferences). **Never put it in a file, a log, a notification or
   on screen** (the confirm box's Show key is the one exception).
 - Mic with no key: `VoiceSetupOffer` shows "No voice key. Set it up now? OK = yes"; OK within 5 s opens setup.
 - No Groq, no key file, no SMS key texts. `RECEIVE_SMS` and storage stay for texting, pictures and archives.
 - The setup page is `tools/setup-code/` (not shipped in the app).
+- **One voice setup, shared by all the Turbo apps** (owner's request, 2026-12-15):
+  - The key, the server address and the models form one `VoiceSetup` with a save time
+    (`voice/KeyShare.kt`, `KeyShareRules.kt`, `KeyShareProvider.kt`, `KeyChangedReceiver.kt`,
+    `ManagedConfig.kt`, `VoiceServer.kt`). **These files are the same in TurboType, TurboVoice,
+    TurboText and TurboTranslate apart from the package line: change all four together.**
+  - Each app's `KeyShareProvider` (intent action `com.turbo.VOICE_SETUP`) hands its setup to any
+    app that asks. **No name or signature check: the owner's choice**, so differently signed
+    builds share. The key travels as a setup link and is read with `SetupCode`. A change nudges
+    the others (`com.turbo.VOICE_SETUP_CHANGED`, no key inside). The newest setup wins; a
+    removal spreads too.
+  - **MDM** (managed configurations; Headwind sends its "Application settings" this way):
+    `voice_key` (key or setup link), `voice_server`, `speech_model`, `translate_model`,
+    `photo_model`, listed in `res/xml/app_restrictions.xml`. They count only when they change
+    ("just another way in", owner's choice).
+  - **Never rename** the actions, the Bundle fields or the MDM names: other apps and MDM setups
+    use them.
+  - **No server name on screen** (owner's request): say "voice key", not "DeepInfra". A blank
+    `voice_server` means the built-in service; one set means the OpenAI-style API at that
+    address.
 
 ## 7. Telephony rules (each one fixed a real failure)
 
@@ -176,7 +195,7 @@ All app code is in `app/src/main/java/com/turbotext/app/`.
 | Reactions | `ReactionParser` (iPhone / Google Messages wording, lone emoji, what to send), `MessageReactions` (applied in `ConversationActivity.showMessages`; display only, nothing stored), Settings > Advanced > Show Reactions |
 | Alerts | `NotificationHelper`, `SoundNotificationHelper`, `NotificationSounds`, `SoundPicker`, `CoverScreenNotifier` (outer screen), `DndHelper` |
 | Look | `ThemeHelper` / `AppTheme`, `MessageAdapter`, `SlideUpItemAnimator` (new messages slide up; nothing else animates), `BubbleDrawable`, `ConversationWallpaper`, `BackgroundContrast`, `SystemBars` |
-| Other | `ArchiveFormat` / `ArchiveManager`, `ReportSender` (daily report, `BootReceiver`), `UpdateChecker`, `AppLog`, `voice/WhisperVoiceInputHelper` / `TranslateHelper`, `VoiceSetupActivity` / `voice/SetupCode` / `scan/` (voice key) |
+| Other | `ArchiveFormat` / `ArchiveManager`, `ReportSender` (daily report, `BootReceiver`), `UpdateChecker`, `AppLog`, `voice/WhisperVoiceInputHelper` / `TranslateHelper`, `VoiceSetupActivity` / `voice/SetupCode` / `scan/` (voice key), `voice/KeyShare*` / `ManagedConfig` / `VoiceServer` (shared voice setup, MDM) |
 
 ## 10. Pitfalls that bit before
 

@@ -78,6 +78,16 @@
         </intent>
     </queries>
 
+    <!-- Finds the other Turbo apps' voice setup desks (Android 11+). -->
+    <queries>
+        <intent>
+            <action android:name="com.turbo.VOICE_SETUP" />
+        </intent>
+        <intent>
+            <action android:name="com.turbo.VOICE_SETUP_CHANGED" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TurboTextApplication"
         android:allowBackup="true"
@@ -339,5 +349,26 @@
             android:name=".KeepAliveService"
             android:exported="false" />
 
+            <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
+
+        <!-- The voice setup desk and its nudge, shared by the Turbo apps (voice/KeyShare.kt).
+             Any app may ask (the owner's choice). -->
+        <provider
+            android:name=".voice.KeyShareProvider"
+            android:authorities="${applicationId}.voicesetup"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.turbo.VOICE_SETUP" />
+            </intent-filter>
+        </provider>
+        <receiver
+            android:name=".voice.KeyChangedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.turbo.VOICE_SETUP_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

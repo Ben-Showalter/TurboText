@@ -100,6 +100,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Drops the old Groq key copy and trusted number (cheap, harmless to repeat).
         com.turbotext.app.voice.VoiceSettings.forgetGroqSettings(this)
+        // One voice setup for all the Turbo apps: copy a newer one, and follow the MDM's.
+        com.turbotext.app.voice.KeyShare.syncAsync(this)
         // The Background Helper may have just been turned on or off.
         BackgroundHost.ensureRunning(this)
         if (hasAllPermissions()) {
