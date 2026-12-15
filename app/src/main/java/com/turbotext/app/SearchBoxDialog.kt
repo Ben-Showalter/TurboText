@@ -1,5 +1,8 @@
 package com.turbotext.app
 
+import com.turbotext.app.voice.VoiceSettings
+import com.turbotext.app.voice.VoiceSetupOffer
+import com.turbotext.app.voice.WhisperVoiceInputHelper
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.drawable.ColorDrawable
@@ -32,7 +35,12 @@ class SearchBoxDialog(
     private val modeLabel = TextView(activity)
     private val status = TextView(activity)
     private val controller: T9InputController
-    private val voice = GroqVoiceInputHelper(activity)
+    private val voice = WhisperVoiceInputHelper(activity)
+
+    /** "No voice key. Set it up now? OK = yes" on the status line (TurboType's offer). */
+    private val setupOffer by lazy {
+        VoiceSetupOffer(activity, { text -> showStatus(text) }, { status.visibility = View.GONE })
+    }
 
     /** A release only counts if its press came here too: this opens on
      *  OK's press (from Options), and that OK's release must not search. */
@@ -139,6 +147,11 @@ class SearchBoxDialog(
         field.requestFocus()
 
         setOnKeyListener { _, keyCode, event ->
+            if (setupOffer.onKey(event)) {
+                pressed.remove(keyCode)
+                if (event.action == KeyEvent.ACTION_UP) dismiss()
+                return@setOnKeyListener true
+            }
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
                     pressed.add(keyCode)
@@ -153,6 +166,7 @@ class SearchBoxDialog(
         setOnDismissListener {
             controller.stopCursorBlink()
             voice.cancelRecording()
+            setupOffer.finish()
         }
     }
 
@@ -167,7 +181,9 @@ class SearchBoxDialog(
                 return true
             }
             in MicButtonKeyCodes.CODES -> {
-                if (event.repeatCount == 0 && voice.startRecording()) showStatus("Listening…")
+                if (event.repeatCount != 0) return true
+                if (!VoiceSettings.hasApiKey(activity)) setupOffer.offer()
+                else if (voice.startRecording()) showStatus("Listening…")
                 return true
             }
         }
@@ -181,6 +197,8 @@ class SearchBoxDialog(
             KeyEvent.KEYCODE_SOFT_RIGHT -> dismiss()
             KeyEvent.KEYCODE_SOFT_LEFT -> chooseMode()
             in MicButtonKeyCodes.CODES -> {
+                // Nothing to send: e.g. the release after "No voice key…" was offered.
+                if (!voice.isRecording) return true
                 showStatus("Transcribing…")
                 voice.stopRecordingAndTranscribe(
                     onResult = { text ->

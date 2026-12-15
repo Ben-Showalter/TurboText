@@ -19,10 +19,6 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val body = messages.joinToString("") { it.messageBody ?: "" }
         val timestamp = messages[0].timestampMillis
 
-        if (ApiKeyProvisioningHelper.tryHandleProvisioningMessage(context, address, body)) {
-            return
-        }
-
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, address)
             put(Telephony.Sms.BODY, body)

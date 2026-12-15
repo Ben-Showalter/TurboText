@@ -2,7 +2,7 @@ This App is designed to replace the stock messaging App on the Kyocera E4810 fli
 
 Key features:
 
-•	Speech-to-text provided using a Groq API key. Simply press the dictate button and say what you want it to type!
+•	Speech-to-text provided using a DeepInfra API key. Simply hold the mic button and say what you want it to type!
 
 •	MMS support. Send and receive pictures, video, voice messages, contact cards and other files. Videos are compressed automatically to fit your carrier's picture-message size limit.
 
@@ -47,12 +47,33 @@ Installation instructions:
 1.	Install the TurboText app on the phone:
 	a. You can install through Android Studio, or copy the .APK to the phone, then open it in the phone.
 	b. When the App opens, go to: options/settings/advanced/ , set the default texting app to TurboText, and turn on “Background Helper” (it keeps TurboText running in the background without a notification; while it's off, TurboText shows a small “running” notification instead).
-	c. Optional: you can set the “Trusted Provisioning Number” (options/settings/advanced/) if you want to be able to set the API key remotely. (See below for more details) This app is using Groq’s API Whisper Speech-to-text service. You will need a Groq API key to make it work.
+	c. Set the voice key: go to options/settings/advanced/Voice Key, then “Scan QR setup code” or “Paste setup link” (see below). Check the number of characters, then click on “Save”.
 
-There are two methods for entering the API key into the app.
+This app is using DeepInfra’s Whisper Speech-to-text service (whisper-large-v3-turbo), and DeepInfra for translation too. One key works for TurboType, TurboVoice, TurboText and TurboTranslate, and one setup code (QR code or link) sets up all four apps.
 
-1.	Copy and paste the key into the text file found in: Internal storage/Turbo key/
-2.	You can set the key remotely by sending it from a Phone number that matches what you enter in step 1.c Above. The API key needs to be encoded using Base64 format (base64encode.org) then prefixed like follows: TURBOVOICE_SETUP:put your encoded api key here. Send this encoded and prefixed text to the phone that you are setting up, TurboText will read it and the Speech-to-text and translation should start working. (You should not see the text come into the phone. The app hides it and does not let you see it.)
+How to get a DeepInfra key:
+
+1.	Sign up at deepinfra.com.
+2.	Add a card under Billing. It is pay-as-you-go, there is no lasting free tier, and it costs about a tenth of a cent per minute of speech.
+3.	Under API Keys, make a Scoped key with the “inference” scope.
+
+How to make the setup code: on a computer, open tools/setup-code/setup-code.html from this repo (it works offline and sends nothing anywhere). Paste the key into “DeepInfra API key”. It shows a QR code and a setup link.
+
+How to put it on the phone, in options/settings/advanced/Voice Key:
+
+1.	“Scan QR setup code”: answer “Yes, scan it”, allow the camera, and point it at the QR code. OK turns the light on and off.
+2.	Or “Paste setup link”: copy the link on the phone first, then click on it. TurboText clears the clipboard after reading it.
+
+If you hold the mic button before a key is set, it says “No voice key. Set it up now? OK = yes”. Press OK within 5 seconds to go straight to the setup screen.
+
+Warning: the setup link and QR code only scramble the key so it doesn’t show as plain text. It is NOT encryption. Anyone with the link can get the key back, so treat the link and QR code like the key itself.
+
+The camera permission can also be given with ADB:
+```bash
+adb shell pm grant com.turbotext.app android.permission.CAMERA
+```
+
+The old Groq key file (Internal storage/Turbo Key/groq_api_key.txt), the Trusted Provisioning Number and the TURBOTEXT_SETUP: texts no longer do anything. The file can be deleted, and a setup text now shows up as a normal message.
 
 Other settings in options/settings/advanced/:
 

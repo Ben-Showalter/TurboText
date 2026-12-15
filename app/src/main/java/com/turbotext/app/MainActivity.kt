@@ -98,10 +98,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Retried every resume (not just first launch) so the Turbo Key
-        // file appears on external storage as soon as "All files access"
-        // is granted, without needing a reinstall.
-        GroqConfig.ensureKeyFileExists()
+        // Drops the old Groq key copy and trusted number (cheap, harmless to repeat).
+        com.turbotext.app.voice.VoiceSettings.forgetGroqSettings(this)
         // The Background Helper may have just been turned on or off.
         BackgroundHost.ensureRunning(this)
         if (hasAllPermissions()) {

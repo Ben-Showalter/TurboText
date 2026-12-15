@@ -1,6 +1,5 @@
 package com.turbotext.app
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -8,12 +7,13 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.turbotext.app.voice.VoiceSettings
 
 class AdvancedSettingsActivity : AppCompatActivity() {
 
     private lateinit var defaultAppRow: TextView
     private lateinit var backgroundHelperRow: TextView
-    private lateinit var trustedNumberRow: TextView
+    private lateinit var voiceKeyRow: TextView
     private lateinit var mmsReportsRow: TextView
     private lateinit var reactionsRow: TextView
     private lateinit var messagesShownRow: TextView
@@ -21,7 +21,7 @@ class AdvancedSettingsActivity : AppCompatActivity() {
     private lateinit var bugReportRow: TextView
     private lateinit var checkUpdatesRow: TextView
     private var currentRow = 0
-    private val rows get() = listOf(defaultAppRow, backgroundHelperRow, trustedNumberRow, mmsReportsRow, reactionsRow, messagesShownRow, clearLearningRow, bugReportRow, checkUpdatesRow)
+    private val rows get() = listOf(defaultAppRow, backgroundHelperRow, voiceKeyRow, mmsReportsRow, reactionsRow, messagesShownRow, clearLearningRow, bugReportRow, checkUpdatesRow)
     private val lastRow get() = rows.size - 1
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,7 +31,7 @@ class AdvancedSettingsActivity : AppCompatActivity() {
 
         defaultAppRow = findViewById(R.id.defaultAppRow)
         backgroundHelperRow = findViewById(R.id.backgroundHelperRow)
-        trustedNumberRow = findViewById(R.id.trustedNumberRow)
+        voiceKeyRow = findViewById(R.id.voiceKeyRow)
         mmsReportsRow = findViewById(R.id.mmsReportsRow)
         reactionsRow = findViewById(R.id.reactionsRow)
         messagesShownRow = findViewById(R.id.messagesShownRow)
@@ -41,7 +41,7 @@ class AdvancedSettingsActivity : AppCompatActivity() {
 
         defaultAppRow.setOnClickListener { openDefaultAppSettings() }
         backgroundHelperRow.setOnClickListener { AccessibilityHelper.openSettings(this) }
-        trustedNumberRow.setOnClickListener { promptTrustedNumber() }
+        voiceKeyRow.setOnClickListener { startActivity(Intent(this, VoiceSetupActivity::class.java)) }
         mmsReportsRow.setOnClickListener { toggleMmsReports() }
         updateMmsReportsRowLabel()
         reactionsRow.setOnClickListener { toggleReactions() }
@@ -53,13 +53,13 @@ class AdvancedSettingsActivity : AppCompatActivity() {
         checkUpdatesRow.setOnClickListener { checkForUpdate() }
         checkUpdatesRow.text = "Check for Updates (installed v${UpdateChecker.installedVersion(this)})"
 
-        updateTrustedNumberRowLabel()
+        updateVoiceKeyRowLabel()
         updateRowHighlight()
     }
 
     override fun onResume() {
         super.onResume()
-        updateTrustedNumberRowLabel()
+        updateVoiceKeyRowLabel()
         // Back from Accessibility settings: show the new state, and swap
         // the "running" notification in or out to match.
         backgroundHelperRow.text =
@@ -114,44 +114,9 @@ class AdvancedSettingsActivity : AppCompatActivity() {
         MessageCache.clear()
     }
 
-    private fun updateTrustedNumberRowLabel() {
-        val number = SettingsHelper.getTrustedProvisioningNumber(this)
-        trustedNumberRow.text = "Trusted Provisioning Number: ${number ?: "Not Set"}"
-    }
-
-    private fun promptTrustedNumber() {
-        AlertDialog.Builder(this)
-            .setTitle("Trusted Provisioning Number")
-            .setMessage(
-                "This is the ONLY phone number allowed to remotely activate TurboText's " +
-                    "advanced features via a specially-formatted text message. Leave unset " +
-                    "to disable remote provisioning entirely."
-            )
-            .setPositiveButton("Set Number") { _, _ ->
-                val intent = Intent(this, TextEntryActivity::class.java)
-                intent.putExtra(TextEntryActivity.EXTRA_TITLE, "Trusted Provisioning Number")
-                intent.putExtra(TextEntryActivity.EXTRA_INITIAL_TEXT, SettingsHelper.getTrustedProvisioningNumber(this) ?: "")
-                intent.putExtra(TextEntryActivity.EXTRA_ALLOW_VOICE, false)
-                startActivityForResult(intent, 701)
-            }
-            .setNegativeButton("Clear") { _, _ ->
-                SettingsHelper.setTrustedProvisioningNumber(this, null)
-                updateTrustedNumberRowLabel()
-            }
-            .show()
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != Activity.RESULT_OK) return
-        if (requestCode == 701) {
-            val number = data?.getStringExtra(TextEntryActivity.EXTRA_RESULT_TEXT)?.trim()
-            if (!number.isNullOrEmpty()) {
-                SettingsHelper.setTrustedProvisioningNumber(this, number)
-                updateTrustedNumberRowLabel()
-                Toast.makeText(this, "Trusted number saved", Toast.LENGTH_SHORT).show()
-            }
-        }
+    /** Voice typing and Translate use the DeepInfra key from a setup code (VoiceSetupActivity). */
+    private fun updateVoiceKeyRowLabel() {
+        voiceKeyRow.text = "Voice Key: ${if (VoiceSettings.hasApiKey(this)) "Set" else "Not Set"}"
     }
 
     /** Manual counterpart to the conversation list's weekly automatic
@@ -233,17 +198,8 @@ class AdvancedSettingsActivity : AppCompatActivity() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER -> {
-                when (currentRow) {
-                    0 -> openDefaultAppSettings()
-                    1 -> AccessibilityHelper.openSettings(this)
-                    2 -> promptTrustedNumber()
-                    3 -> toggleMmsReports()
-                    4 -> toggleReactions()
-                    5 -> cycleMessagesShown()
-                    6 -> confirmClearLearning()
-                    7 -> saveBugReport()
-                    8 -> checkForUpdate()
-                }
+                // The row's own click action, so the order lives in one place (rows).
+                if (event.repeatCount == 0) rows[currentRow].performClick()
                 return true
             }
         }

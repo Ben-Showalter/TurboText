@@ -1,5 +1,8 @@
 package com.turbotext.app
 
+import com.turbotext.app.voice.VoiceSettings
+import com.turbotext.app.voice.VoiceSetupOffer
+import com.turbotext.app.voice.WhisperVoiceInputHelper
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,7 +36,7 @@ class ComposeActivity : AppCompatActivity() {
     private lateinit var engine: T9Engine
     private lateinit var inputController: T9InputController
     private lateinit var recipientController: T9InputController
-    private lateinit var voiceHelper: GroqVoiceInputHelper
+    private lateinit var voiceHelper: WhisperVoiceInputHelper
     private lateinit var toText: EditText
     private lateinit var composeText: EditText
     private lateinit var softLeftLabel: TextView
@@ -109,7 +112,7 @@ class ComposeActivity : AppCompatActivity() {
         // Forwarding a message launches here with these extras — recipient
         // still needs to be chosen, so this doesn't touch editingRecipient.
         intent?.getStringExtra("prefillText")?.let { inputController.setText(it) }
-        voiceHelper = GroqVoiceInputHelper(this)
+        voiceHelper = WhisperVoiceInputHelper(this)
         audioMemoRecorder = AudioMemoRecorder(this)
         attachments = PendingAttachments(this, attachmentIndicator)
         picker = AttachmentPicker(this, onRecordAudio = { startAudioMemoRecording() }) { attachments.add(it) }
@@ -158,6 +161,10 @@ class ComposeActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 200)
             return
         }
+        if (!VoiceSettings.hasApiKey(this)) {
+            setupOffer.offer()
+            return
+        }
         if (voiceHelper.startRecording()) {
             listeningIndicator.text = "Recording…"
             listeningIndicator.visibility = View.VISIBLE
@@ -165,6 +172,8 @@ class ComposeActivity : AppCompatActivity() {
     }
 
     private fun stopVoiceRecordingAndSend() {
+        // Nothing to send: e.g. the release after "No voice key…" was offered.
+        if (!voiceHelper.isRecording) return
         // Which field gets the transcribed text depends on which stage
         // is active when recording started — captured now (recording
         // already happened in the past) rather than re-checked once
@@ -464,6 +473,15 @@ class ComposeActivity : AppCompatActivity() {
     private val micTaps = MicTaps()
     private var cameraPressed = false
 
+    /** "No voice key. Set it up now? OK = yes" on the status line (TurboType's offer). Lazy, so
+     *  it's never built before listeningIndicator is found (AGENTS.md §9). */
+    private val setupOffer by lazy {
+        VoiceSetupOffer(this, { text ->
+            listeningIndicator.text = text
+            listeningIndicator.visibility = View.VISIBLE
+        }, { listeningIndicator.visibility = View.GONE })
+    }
+
     /** Mic press: hold to dictate; a quick second tap starts an audio message. */
     private fun onMicPressed(event: KeyEvent) {
         if (event.repeatCount != 0) return
@@ -495,6 +513,7 @@ class ComposeActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (setupOffer.onKey(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (isRecordingMemo) {
                 if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {

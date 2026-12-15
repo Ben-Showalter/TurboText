@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.turbotext.app.voice.VoiceSettings
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,11 +16,16 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "TurboTextTranslate"
 
-/** Translates message text to English via Groq's chat completions API —
- *  the same free-tier account already used for voice-to-text (see
- *  GroqVoiceInputHelper), just a different endpoint: plain text chat
- *  instead of audio transcription. */
-object GroqTranslateHelper {
+/** DeepInfra's OpenAI-style chat endpoint, with the same key as voice typing. */
+internal const val CHAT_URL = "https://api.deepinfra.com/v1/openai/chat/completions"
+
+/** The same model Groq ran (OpenAI's open-weight gpt-oss 20B), as DeepInfra names it. */
+internal const val TRANSLATE_MODEL = "openai/gpt-oss-20b"
+
+/** Translates message text to English via DeepInfra's chat completions API, with the voice
+ *  typing key (VoiceSettings). Was GroqTranslateHelper: same prompt, only the address, the key
+ *  and the error words changed. Never logs the message or the translation. */
+object TranslateHelper {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -28,6 +34,11 @@ object GroqTranslateHelper {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun translateToEnglish(context: Context, text: String, onResult: (String) -> Unit, onError: (String) -> Unit) {
+        val apiKey = VoiceSettings.getApiKey(context)
+        if (apiKey.isBlank()) {
+            onError("No voice key. Set it up in Settings > Advanced > Voice Key")
+            return
+        }
         Thread {
             try {
                 val messages = JSONArray().apply {
@@ -47,39 +58,45 @@ object GroqTranslateHelper {
                     })
                 }
                 val requestBody = JSONObject().apply {
-                    put("model", "openai/gpt-oss-20b")
+                    put("model", TRANSLATE_MODEL)
                     put("messages", messages)
                     put("temperature", 0.2)
                 }.toString().toRequestBody("application/json".toMediaTypeOrNull())
 
                 val request = Request.Builder()
-                    .url("https://api.groq.com/openai/v1/chat/completions")
-                    .addHeader("Authorization", "Bearer ${GroqConfig.getApiKey(context)}")
+                    .url(CHAT_URL)
+                    .addHeader("Authorization", "Bearer $apiKey")
                     .post(requestBody)
                     .build()
 
                 client.newCall(request).execute().use { response ->
                     val bodyStr = response.body?.string() ?: ""
                     if (!response.isSuccessful) {
-                        Log.e(TAG, "Groq error ${response.code}: $bodyStr")
-                        mainHandler.post { onError("Translation error ${response.code} — check your API key / internet") }
+                        Log.e(TAG, "translate service error ${response.code}")
+                        val message = when (response.code) {
+                            401, 403 -> "Voice key not accepted"
+                            402 -> "Voice credit used up"
+                            429 -> "Limit reached, try later"
+                            else -> "Translation error ${response.code}"
+                        }
+                        mainHandler.post { onError(message) }
                         return@Thread
                     }
-                    val json = JSONObject(bodyStr)
-                    val translated = json.getJSONArray("choices")
+                    val content = JSONObject(bodyStr).getJSONArray("choices")
                         .getJSONObject(0)
                         .getJSONObject("message")
                         .getString("content")
-                        .trim()
-                    Log.i(TAG, "translated: \"$translated\"")
+                    // gpt-oss can show its reasoning in <think>…</think>; keep only the answer.
+                    val translated = content.replace(Regex("(?s)<think>.*?</think>"), "").trim()
+                    Log.i(TAG, "translated: ${translated.length} chars")
                     mainHandler.post { onResult(translated) }
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "network error", e)
-                mainHandler.post { onError("No internet connection reached Groq") }
+                mainHandler.post { onError("No internet") }
             } catch (e: Exception) {
                 Log.e(TAG, "translate error", e)
-                mainHandler.post { onError("Translation error: ${e.message}") }
+                mainHandler.post { onError("Translation error") }
             }
         }.start()
     }

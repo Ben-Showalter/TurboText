@@ -1,5 +1,8 @@
 package com.turbotext.app
 
+import com.turbotext.app.voice.VoiceSettings
+import com.turbotext.app.voice.VoiceSetupOffer
+import com.turbotext.app.voice.WhisperVoiceInputHelper
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -14,7 +17,7 @@ class AddWordActivity : AppCompatActivity() {
     private lateinit var modeIndicator: TextView
     private lateinit var listeningIndicator: TextView
     private lateinit var inputController: T9InputController
-    private lateinit var voiceHelper: GroqVoiceInputHelper
+    private lateinit var voiceHelper: WhisperVoiceInputHelper
     private lateinit var engine: T9Engine
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +41,7 @@ class AddWordActivity : AppCompatActivity() {
         )
         modeIndicator.text = inputController.currentLabel()
         inputController.startCursorBlink()
-        voiceHelper = GroqVoiceInputHelper(this)
+        voiceHelper = WhisperVoiceInputHelper(this)
         wordText.requestFocus()
     }
 
@@ -67,7 +70,17 @@ class AddWordActivity : AppCompatActivity() {
         finish()
     }
 
+    /** "No voice key. Set it up now? OK = yes" on the status line (TurboType's offer). Lazy, so
+     *  it's never built before listeningIndicator is found (AGENTS.md §9). */
+    private val setupOffer by lazy {
+        VoiceSetupOffer(this, { text ->
+            listeningIndicator.text = text
+            listeningIndicator.visibility = View.VISIBLE
+        }, { listeningIndicator.visibility = View.GONE })
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (setupOffer.onKey(event)) return true
         if (event.action == KeyEvent.ACTION_UP) {
             if (event.keyCode in MicButtonKeyCodes.CODES) {
                 stopVoiceRecordingAndSend()
@@ -107,6 +120,10 @@ class AddWordActivity : AppCompatActivity() {
             androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.RECORD_AUDIO), 200)
             return
         }
+        if (!VoiceSettings.hasApiKey(this)) {
+            setupOffer.offer()
+            return
+        }
         if (voiceHelper.startRecording()) {
             listeningIndicator.text = "Recording…"
             listeningIndicator.visibility = View.VISIBLE
@@ -114,6 +131,8 @@ class AddWordActivity : AppCompatActivity() {
     }
 
     private fun stopVoiceRecordingAndSend() {
+        // Nothing to send: e.g. the release after "No voice key…" was offered.
+        if (!voiceHelper.isRecording) return
         listeningIndicator.text = "Transcribing…"
         voiceHelper.stopRecordingAndTranscribe(
             onResult = { text ->

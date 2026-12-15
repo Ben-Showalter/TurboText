@@ -13,7 +13,7 @@ private const val TAG = "TurboTextAudioTrim"
 
 /**
  * Trims leading/trailing silence from a recorded M4A clip before it goes
- * to Groq — smaller upload, faster transcription round-trip. This is
+ * to the voice service — smaller upload, faster transcription round-trip. This is
  * genuinely new, unverified-on-real-hardware media code (decode-analyze
  * with MediaCodec, then extract/remux the original AAC frames for just
  * the speech range via MediaExtractor+MediaMuxer, so no re-encoding or

@@ -11,4 +11,32 @@
     <string name="softkey_voice">Voice</string>
     <string name="softkey_mode">Mode</string>
     <string name="softkey_save">Save</string>
+    <!-- Voice Key from a setup code (VoiceSetupActivity, ScanQrActivity, VoiceSetupOffer); wording as in TurboType. -->
+    <string name="options">Options</string>
+    <string name="save">Save</string>
+    <string name="remove">Remove</string>
+    <string name="no_voice_key_offer">No voice key. Set it up now? OK = yes</string>
+    <string name="toast_no_voice_key">Voice typing isn\'t set up yet</string>
+    <string name="voice_setup_title">Set up voice typing</string>
+    <string name="voice_setup_scan">Scan QR setup code</string>
+    <string name="voice_setup_paste">Paste setup link</string>
+    <string name="voice_setup_remove">Remove voice key</string>
+    <string name="voice_setup_ask_admin">No setup link? Ask your admin for a setup link.</string>
+    <string name="voice_setup_have_code">Do you have a QR setup code ready?</string>
+    <string name="voice_setup_yes">Yes, scan it</string>
+    <string name="voice_setup_no">No</string>
+    <string name="voice_setup_paste_empty">Nothing to paste. Copy the setup link first, then try again.</string>
+    <string name="voice_setup_not_a_code">That isn\'t a voice setup link. Ask your admin for a setup link.</string>
+    <string name="voice_setup_newer">That setup link is for a newer TurboText. Check for updates, then try again.</string>
+    <string name="voice_setup_confirm_title">Save this voice key?</string>
+    <string name="voice_setup_confirm">Voice key: %1$s\n(%2$d characters)</string>
+    <string name="voice_setup_show">Show key</string>
+    <string name="voice_setup_saved">Voice key saved</string>
+    <string name="voice_setup_removed">Voice key removed</string>
+    <string name="voice_setup_remove_confirm">Remove the voice key? Voice typing and Translate stop until a new setup link is used.</string>
+    <string name="scan_title">Scan QR setup code</string>
+    <string name="scan_hint">Point at the code. OK: light</string>
+    <string name="scan_camera_failed">The camera isn\'t available. Close other camera apps and try again.</string>
+    <string name="scan_retry">Retry</string>
+    <string name="scan_permission_off">Camera access is off. To turn it on: phone Settings, Apps, TurboText, Permissions, select Camera and press OK. Then scan again.</string>
 </resources>

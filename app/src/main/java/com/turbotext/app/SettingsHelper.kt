@@ -165,30 +165,6 @@ object SettingsHelper {
         prefs(context).edit().putString("theme_id", id).apply()
     }
 
-    /** A runtime-set Groq API key, overriding the hardcoded fallback in
-     *  GroqConfig — set either from Settings directly, or via a trusted
-     *  provisioning text message (see ApiKeyProvisioningHelper). */
-    fun getGroqApiKeyOverride(context: Context): String? =
-        prefs(context).getString("groq_api_key_override", null)
-
-    fun setGroqApiKeyOverride(context: Context, key: String?) {
-        prefs(context).edit().putString("groq_api_key_override", key).apply()
-    }
-
-    /** The one phone number allowed to remotely set the API key via a
-     *  specially-formatted text message. Null/unset means the feature is
-     *  entirely disabled — this has to be set once, locally, before any
-     *  incoming message can be treated as a provisioning command. */
-    fun getTrustedProvisioningNumber(context: Context): String? {
-        val manual = prefs(context).getString("trusted_provisioning_number", null)
-        if (!manual.isNullOrBlank()) return manual
-        return ProvisioningConfig.DEFAULT_TRUSTED_NUMBER.takeIf { it.isNotBlank() }
-    }
-
-    fun setTrustedProvisioningNumber(context: Context, number: String?) {
-        prefs(context).edit().putString("trusted_provisioning_number", number).apply()
-    }
-
     /** When the conversation list last started an automatic update check
      *  (epoch ms, 0 = never) — see MainActivity.maybeCheckForUpdate. */
     fun getLastUpdateCheckAt(context: Context): Long =

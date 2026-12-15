@@ -50,10 +50,10 @@
         android:background="?android:attr/selectableItemBackground" />
 
     <TextView
-        android:id="@+id/trustedNumberRow"
+        android:id="@+id/voiceKeyRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Trusted Provisioning Number: Not Set"
+        android:text="Voice Key: Not Set"
         android:textColor="@android:color/white"
         android:textSize="18sp"
         android:padding="14dp"

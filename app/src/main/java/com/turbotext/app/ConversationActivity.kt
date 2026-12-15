@@ -1,5 +1,8 @@
 package com.turbotext.app
 
+import com.turbotext.app.voice.VoiceSettings
+import com.turbotext.app.voice.VoiceSetupOffer
+import com.turbotext.app.voice.WhisperVoiceInputHelper
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,7 +31,7 @@ class ConversationActivity : AppCompatActivity() {
     private lateinit var repo: SmsRepository
     private lateinit var engine: T9Engine
     private lateinit var inputController: T9InputController
-    private lateinit var voiceHelper: GroqVoiceInputHelper
+    private lateinit var voiceHelper: WhisperVoiceInputHelper
     private lateinit var messageAdapter: MessageAdapter
     private lateinit var messageList: RecyclerView
     private lateinit var composeText: EditText
@@ -126,7 +129,7 @@ class ConversationActivity : AppCompatActivity() {
             inputController.setText(if (draft.isNullOrBlank()) text else "$draft $text")
         }
 
-        voiceHelper = GroqVoiceInputHelper(this)
+        voiceHelper = WhisperVoiceInputHelper(this)
         audioMemoRecorder = AudioMemoRecorder(this)
         attachments = PendingAttachments(this, attachmentIndicator)
         picker = AttachmentPicker(this, onRecordAudio = { startAudioMemoRecording() }) { attachments.add(it) }
@@ -353,6 +356,10 @@ class ConversationActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 200)
             return
         }
+        if (!VoiceSettings.hasApiKey(this)) {
+            setupOffer.offer()
+            return
+        }
         if (voiceHelper.startRecording()) {
             listeningIndicator.text = "Recording…"
             listeningIndicator.visibility = View.VISIBLE
@@ -360,6 +367,8 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     private fun stopVoiceRecordingAndSend() {
+        // Nothing to send: e.g. the release after "No voice key…" was offered.
+        if (!voiceHelper.isRecording) return
         listeningIndicator.text = "Transcribing…"
         voiceHelper.stopRecordingAndTranscribe(
             onResult = { text ->
@@ -544,7 +553,7 @@ class ConversationActivity : AppCompatActivity() {
             .setMessage("Please wait")
             .setCancelable(false)
             .show()
-        GroqTranslateHelper.translateToEnglish(
+        TranslateHelper.translateToEnglish(
             this,
             message.body,
             onResult = { translated ->
@@ -1186,6 +1195,15 @@ class ConversationActivity : AppCompatActivity() {
     // Android's normal focus system decides who handles it. That guarantees
     // typing/scrolling works no matter what view happens to have focus.
 
+    /** "No voice key. Set it up now? OK = yes" on the status line (TurboType's offer). Lazy, so
+     *  it's never built before listeningIndicator is found (AGENTS.md §9). */
+    private val setupOffer by lazy {
+        VoiceSetupOffer(this, { text ->
+            listeningIndicator.text = text
+            listeningIndicator.visibility = View.VISIBLE
+        }, { listeningIndicator.visibility = View.GONE })
+    }
+
     private val micTaps = MicTaps()
     private var cameraPressed = false
 
@@ -1221,6 +1239,7 @@ class ConversationActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isVolumeKey(event.keyCode)) return handleVolumeKey(event)
+        if (setupOffer.onKey(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (isRecordingMemo) {
                 if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {

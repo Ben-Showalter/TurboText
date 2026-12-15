@@ -127,7 +127,7 @@ class TurboTextApplication : Application() {
             T9EngineHolder.get(this)
         }.start()
 
-        // Voice-to-text uses Groq's cloud Whisper API — no on-device model
+        // Voice-to-text uses DeepInfra's cloud Whisper API — no on-device model
         // to pre-warm.
 
         // Logcat timing showed a ~2.7s delay opening a conversation that was

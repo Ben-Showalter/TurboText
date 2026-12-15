@@ -51,6 +51,9 @@
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
+    <!-- The QR scanner for the voice setup code (scan/ScanQrActivity) uses these when present. -->
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <!-- No touchscreen required -->
     <uses-feature
@@ -151,6 +154,18 @@
 
         <activity
             android:name=".WallpaperPickerActivity"
+            android:exported="false" />
+
+        <!-- Voice Key (Settings > Advanced, or OK after "No voice key…"): scan or paste the setup code. -->
+        <activity
+            android:name=".VoiceSetupActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="" />
+        <activity
+            android:name=".scan.ScanQrActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
             android:exported="false" />
 
         <activity

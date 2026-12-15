@@ -70,6 +70,12 @@
 ### Typing
 - Press * past ALL CAPS for the emoji picker: up to about 500 emojis (only the ones this phone can show) in a grid, by category, with your most-used under Recent. Use the D-pad to move, Left/Right at the edge to change category, and OK to insert. # inserts and keeps the picker open.
 
+### Voice typing and Translate
+- Voice typing and Translate now use DeepInfra instead of Groq. Groq's free limits got too tight.
+- The key comes from a setup code: Settings > Advanced > Voice Key, then Scan QR setup code or Paste setup link. The same code sets up TurboType, TurboVoice and TurboTranslate too.
+- Holding the mic button with no key set says "No voice key. Set it up now? OK = yes".
+- The Turbo Key file, the Trusted Provisioning Number and setup texts are gone. An old setup text now shows up as a normal message.
+
 ### Look & Feel
 - Message bubbles have a small tail on the sender's side.
 - The picture viewer works like MatChat's: # zooms in, * zooms out, the D-pad or 2/4/6/8 moves around, and 0 resets. Options has Save to gallery and Save to files.

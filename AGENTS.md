@@ -34,7 +34,7 @@ not be able to push there yourself.
   - search;
   - archive and import;
   - a daily texting report;
-  - Groq dictation and translation;
+  - DeepInfra dictation and translation, with the key from a setup code;
   - in-app updates from GitHub Releases;
   - alerts on the outer screen.
 - **TurboType** (`Ben-Showalter/TurboType`) is the sister keyboard: a system keyboard built from TurboText's
@@ -55,7 +55,7 @@ not be able to push there yourself.
 - **User-facing words are plain and short.** Use the names the user chose: "Schedule Send",
   "Conversation Background", "Contact Options", "Waiting for signal", "Picture Delivery Reports".
 - When a change can't be tested here, say so plainly and say what to try on the phone.
-- When the user reports a bug, ask for or read the **bug report** before guessing (§7).
+- When the user reports a bug, ask for or read the **bug report** before guessing (§8).
 
 ## 4. Building and checking
 
@@ -83,7 +83,7 @@ not be able to push there yourself.
 |---|---|---|
 | Camera key | "The OS swallows it" | It reaches the app: `KEYCODE_F3` on the E4810, a Kyocera code named `KEYCODE_SOFT_LEFT_LOWER` on the E4610 (matched by name, see `CameraKey`). While writing, it takes a picture. |
 | Volume keys | Avoid; they steal focus | Never swallow them in `dispatchKeyEvent`. While a voice message plays they set its volume (`STREAM_MUSIC`). |
-| Mic/Assistant (F4 / 287) | Match both codes | Hold to dictate (Groq), release to transcribe. A double tap (400 ms) starts an audio message (`MicTaps`). |
+| Mic/Assistant (F4 / 287) | Match both codes | Hold to dictate (DeepInfra Whisper), release to transcribe. A double tap (400 ms) starts an audio message (`MicTaps`). |
 | Text input | System T9 or own T9 | Always TurboText's own T9: `NoImeEditText` + `T9InputController` + the TT9 dictionary (`assets/t9`). # is space; hold # for a new line. **Never bring back the phone's Paste or text-selection tool.** The user hid it on purpose, and paste goes through TurboText's own clipboard (`ClipboardPaste`). |
 | `*` / `#` | Map zoom out / in | On the Conversation Background preview: # zooms in, \* zooms out. |
 | Picking pictures | (not covered) | TurboText's own `MediaPickerActivity`. The gallery app opened its file browser instead. |
@@ -92,7 +92,19 @@ In a conversation the softkeys are: left = typing mode, or **Search** when a mes
 right = **Options**. CALL/SEND sends. Holding OK on a selected message opens **React** (or copies a
 message that can't be reacted to); Copy is also in Options.
 
-## 6. Telephony rules (each one fixed a real failure)
+## 6. Voice key (DeepInfra)
+
+- Voice typing (`voice/WhisperVoiceInputHelper`) and Translate (`TranslateHelper`) use DeepInfra with one key.
+  It comes only from **TurboType's setup code** (`voice/SetupCode`, copied unchanged: `turbotype:add?v=1&k=…`,
+  same MASK), scanned (`scan/`, ZXing core) or pasted in `VoiceSetupActivity`. The same code sets up TurboType,
+  TurboVoice, TurboText and TurboTranslate, so **never change the scheme or the mask**, and keep reading `v=1`.
+- The key lives only in `VoiceSettings` (private preferences). **Never put it in a file, a log, a notification or
+  on screen** (the confirm box's Show key is the one exception).
+- Mic with no key: `VoiceSetupOffer` shows "No voice key. Set it up now? OK = yes"; OK within 5 s opens setup.
+- No Groq, no key file, no SMS key texts. `RECEIVE_SMS` and storage stay for texting, pictures and archives.
+- The setup page is `tools/setup-code/` (not shipped in the app).
+
+## 7. Telephony rules (each one fixed a real failure)
 
 **Sending**
 - Use `SmsManager.getDefault()`. `getSystemService(SmsManager::class.java)` is null below API 31 and
@@ -140,7 +152,7 @@ message that can't be reacted to); Copy is also in Options.
   so every message alerts. They aren't grouped, and the count goes in the subtext.
 - Opening a thread marks it read, and so does leaving it (`onPause`).
 
-## 7. Debugging: logs, not guesses
+## 8. Debugging: logs, not guesses
 
 - **The bug report:** Settings > Advanced > Save Bug Report writes `Download/TurboText-bug-report-*.txt`.
   It contains the app's own log (`AppLog`): a logcat copy that restarts itself, plus `AppLog.event`
@@ -150,7 +162,7 @@ message that can't be reacted to); Copy is also in Options.
 - **Add an event line when you add a send, receive or alert path.**
 - **Never log message text.** Numbers and ids are fine.
 
-## 8. Map of the code
+## 9. Map of the code
 
 All app code is in `app/src/main/java/com/turbotext/app/`.
 
@@ -164,9 +176,9 @@ All app code is in `app/src/main/java/com/turbotext/app/`.
 | Reactions | `ReactionParser` (iPhone / Google Messages wording, lone emoji, what to send), `MessageReactions` (applied in `ConversationActivity.showMessages`; display only, nothing stored), Settings > Advanced > Show Reactions |
 | Alerts | `NotificationHelper`, `SoundNotificationHelper`, `NotificationSounds`, `SoundPicker`, `CoverScreenNotifier` (outer screen), `DndHelper` |
 | Look | `ThemeHelper` / `AppTheme`, `MessageAdapter`, `SlideUpItemAnimator` (new messages slide up; nothing else animates), `BubbleDrawable`, `ConversationWallpaper`, `BackgroundContrast`, `SystemBars` |
-| Other | `ArchiveFormat` / `ArchiveManager`, `ReportSender` (daily report, `BootReceiver`), `UpdateChecker`, `AppLog`, `GroqVoiceInputHelper` / `GroqTranslateHelper` |
+| Other | `ArchiveFormat` / `ArchiveManager`, `ReportSender` (daily report, `BootReceiver`), `UpdateChecker`, `AppLog`, `voice/WhisperVoiceInputHelper` / `TranslateHelper`, `VoiceSetupActivity` / `voice/SetupCode` / `scan/` (voice key) |
 
-## 9. Pitfalls that bit before
+## 10. Pitfalls that bit before
 
 - **`lateinit` order in `onCreate`:** a helper called before the field is assigned crashes every time
   the screen opens. That was the wallpaper crash. Look views up with `findViewById` there, or call
@@ -184,7 +196,7 @@ All app code is in `app/src/main/java/com/turbotext/app/`.
 - When removing a row from a D-pad settings list, derive the last index from the rows list, never
   from a hard-coded number.
 
-## 10. Assets and credits
+## 11. Assets and credits
 
 - `assets/sounds/`: 75 AOSP notification sounds (Apache-2.0, see its `NOTICE.txt`).
 - `assets/wallpapers/`: 44 Conversation Backgrounds at 480×640. Credits are in its `NOTICE.txt`:
@@ -192,3 +204,5 @@ All app code is in `app/src/main/java/com/turbotext/app/`.
 - `assets/t9/`: the T9 dictionary, from Traditional T9.
 - The MMS structure was ported from DPAD Messaging (MIT); keep its attribution. See
   `docs/queued-mms-dpad-port.md`.
+- The QR scanner (`scan/`) is from TurboCal and uses ZXing core (Apache-2.0); the voice-key code is from
+  TurboType; `tools/setup-code/` includes qrcode-generator (MIT). See `NOTICE`.
