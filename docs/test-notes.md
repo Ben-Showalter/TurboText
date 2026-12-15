@@ -28,6 +28,8 @@ DeepInfra voice service and setup code were confirmed working on 2026-12-15.
 
 ## One voice setup for all the Turbo apps, and MDM settings (2026-12-15)
 
+**2026-12-15, owner:** TurboType and TurboText voice typing work together.
+
 Not tested on a phone yet. Install the newest build of all four apps (TurboType, TurboVoice, TurboText,
 TurboTranslate) and open each once.
 
@@ -47,7 +49,7 @@ TurboTranslate) and open each once.
 
 ## Captions on contact cards and files, emoji highlight, faster incoming texts (2026-12-15)
 
-Not tested on a phone yet.
+**2026-12-15, owner:** the changes work on the phone.
 
 | What to try | Expected | Result |
 |---|---|---|
