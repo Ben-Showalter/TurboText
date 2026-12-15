@@ -54,6 +54,31 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
     private var playingAudioId: Long? = null
 
     private var theme: AppTheme? = null
+
+    /** Words of the search being shown (Search Messages), highlighted in
+     *  every bubble's text; empty when not searching. */
+    var searchWords: List<String> = emptyList()
+        set(value) {
+            if (field == value) return
+            field = value
+            notifyDataSetChanged()
+        }
+
+    /** [text] with every search word marked: the accent as background,
+     *  bold, in the bubble's own colour so it stands out. */
+    private fun highlight(text: CharSequence, theme: AppTheme): CharSequence {
+        if (searchWords.isEmpty()) return text
+        val ranges = MessageSearch.ranges(text, searchWords)
+        if (ranges.isEmpty()) return text
+        val span = android.text.SpannableString(text)
+        for (range in ranges) {
+            val end = range.last + 1
+            span.setSpan(android.text.style.BackgroundColorSpan(theme.accent), range.first, end, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            span.setSpan(android.text.style.ForegroundColorSpan(theme.background), range.first, end, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), range.first, end, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return span
+    }
     private var attachedTo: RecyclerView? = null
 
     override fun onAttachedToRecyclerView(rv: RecyclerView) { attachedTo = rv }
@@ -62,7 +87,6 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
     /** Adapter position the scroll bar should mark: the selected message
      *  while browsing, otherwise the newest one. */
     fun scrollbarPosition(): Int? = selectedPosition ?: (itemCount - 1).takeIf { it >= 0 }
-    private var showAvatars = true
 
     /** Bubble background prototypes, one per (kind, side, selected)
      *  combination. Each view gets its own instance via newDrawable() —
@@ -70,6 +94,17 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
      *  sizes — but that's a cheap copy of already-built state rather
      *  than a fresh BubbleDrawable per bind. */
     private val bubbleProtos = HashMap<String, Drawable>()
+
+    /** A wallpaper is behind the messages (ConversationWallpaper): bubble
+     *  fills let it show through a little. */
+    var translucentBubbles = false
+        set(value) {
+            if (field == value) return
+            field = value
+            bubbleProtos.clear()
+            themeGeneration++
+            notifyDataSetChanged()
+        }
 
     /** Bumped on a theme change so every row's cached background key
      *  goes stale and gets rebuilt in the new colors. */
@@ -98,6 +133,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         val avatar: ImageView = view.findViewById(R.id.senderAvatar)
         val text: TextView = view.findViewById(R.id.bubbleText)
         val time: TextView = view.findViewById(R.id.bubbleTime)
+        val reactions: TextView = view.findViewById(R.id.bubbleReactions)
         val imageFrame: View = view.findViewById(R.id.bubbleImageFrame)
         val image: ImageView = view.findViewById(R.id.bubbleImage)
         val playOverlay: View = view.findViewById(R.id.playOverlay)
@@ -106,6 +142,8 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         /** Which bubble background each view currently has, so a rebind
          *  with the same look doesn't replace it. */
         var textBgKey: String? = null
+        /** A new message at the bottom: SlideUpItemAnimator slides it in. */
+        var slideIn = false
         var imageBgKey: String? = null
 
         init {
@@ -133,7 +171,6 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
     private fun themeFor(context: Context): AppTheme =
         theme ?: ThemeHelper.getCurrentTheme(context).also {
             theme = it
-            showAvatars = SettingsHelper.isShowAvatars(context)
         }
 
     /** A rounded bubble — selection shows as a border around the
@@ -145,7 +182,8 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         val density = context.resources.displayMetrics.density
         return BubbleDrawable(
             BubbleDrawable.State(
-                fillColor = fillColor,
+                // About 88% opaque over a wallpaper, fully otherwise.
+                fillColor = if (translucentBubbles) (fillColor and 0x00FFFFFF) or (0xE0 shl 24) else fillColor,
                 radius = BUBBLE_RADIUS_DP * density,
                 stripeOnLeft = stripeOnLeft,
                 stripeColor = theme.accentLight,
@@ -195,12 +233,50 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         holder.imageBgKey = key
     }
 
+    /** "👍 2  ❤️" under the bubble: each emoji, with a count when more
+     *  than one person used it. */
+    private fun bindReactions(holder: VH, msg: Message, theme: AppTheme) {
+        if (msg.reactions.isEmpty()) {
+            holder.reactions.visibility = View.GONE
+            return
+        }
+        holder.reactions.visibility = View.VISIBLE
+        // iPhone style: a small badge over the bubble's bottom corner, on
+        // its outer side (the row's gravity), clear of a group avatar.
+        val density = holder.reactions.resources.displayMetrics.density
+        holder.reactions.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 12 * density
+            setColor(theme.surface2)
+            setStroke((1 * density).toInt().coerceAtLeast(1), theme.background)
+        }
+        (holder.reactions.layoutParams as? android.widget.LinearLayout.LayoutParams)?.let { lp ->
+            // In from the screen edge on the bubble's outer side, clear of a
+            // group sender's avatar on the inner side.
+            val outer = (16 * density).toInt()
+            val start = if (msg.isOutgoing) (6 * density).toInt()
+            else if (msg.senderName != null) (40 * density).toInt() else outer
+            val end = if (msg.isOutgoing) outer else (6 * density).toInt()
+            if (lp.marginStart != start || lp.marginEnd != end) {
+                lp.marginStart = start
+                lp.marginEnd = end
+                holder.reactions.layoutParams = lp
+            }
+        }
+        // Newer emoji this phone can't draw show as a close older one.
+        holder.reactions.text = msg.reactions.groupingBy { ReactionDisplay.shown(it.emoji, EmojiUsage::drawable) }
+            .eachCount().entries
+            .joinToString("  ") { (emoji, count) -> if (count > 1) "$emoji $count" else emoji }
+        holder.reactions.setTextColor(theme.textPrimary)
+    }
+
     /** Sender name (incoming messages in a group thread) goes in accent
      *  color right next to the timestamp, e.g. "Sarah · 3:45 PM". */
     private fun buildTimeLabel(msg: Message, theme: AppTheme): CharSequence {
-        val timeText = DateLabels.forMessage(msg.date)
+        val timeText = DateLabels.forMessage(msg.date) + if (msg.edited) " · Edited" else ""
         val statusWord = when (msg.sendStatus) {
             "sending" -> "Sending"
+            "waiting" -> "Waiting for signal"
+            "scheduled" -> ScheduleLabels.bubbleStatus(msg.date)
             "sent" -> "Sent"
             "delivered" -> "Delivered"
             "partially_delivered" -> "Delivered to ${msg.deliveredTo} of ${msg.recipientCount}"
@@ -231,15 +307,18 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         val spannable = android.text.SpannableString(sb.toString())
         senderRange?.let {
             // Same color as the sender's avatar, so the two read as a pair.
-            val color = if (showAvatars) AvatarLoader.colorFor(msg.address) else theme.accent
+            val color = AvatarLoader.colorFor(msg.address)
             spannable.setSpan(
                 android.text.style.ForegroundColorSpan(color),
                 it.first, it.last + 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
             )
         }
         statusRange?.let {
+            // Other status words follow the time line's own colour (which
+            // a Conversation Background changes to contrast).
             val failed = msg.sendStatus == "failed" || msg.sendStatus == "not_delivered"
-            val color = if (failed) 0xFFCC3333.toInt() else theme.textSecondary
+            if (!failed) return@let
+            val color = 0xFFCC3333.toInt()
             spannable.setSpan(
                 android.text.style.ForegroundColorSpan(color),
                 it.first, it.last + 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -277,6 +356,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
             holder.imageFrame.visibility = View.GONE
             holder.avatar.visibility = View.GONE
             holder.time.text = ""
+            holder.reactions.visibility = View.GONE
             holder.text.visibility = View.VISIBLE
             holder.text.text = "Load More"
             holder.text.gravity = Gravity.CENTER
@@ -288,8 +368,13 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
         }
 
         val msg = items[if (hasMore) position - 1 else position]
+        holder.slideIn = slideKeys.remove(msg.id to msg.isMms)
         holder.time.text = buildTimeLabel(msg, theme)
+        bindReactions(holder, msg, theme)
+        // On a Conversation Background, ConversationActivity recolours
+        // this to contrast with the picture behind it (BackgroundContrast).
         holder.time.setTextColor(theme.textSecondary)
+        if (!translucentBubbles) holder.time.setShadowLayer(0f, 0f, 0f, 0)
 
         // Default alignment for a plain text bubble — the voice-message
         // branch overrides this to CENTER, so reset it for recycled rows.
@@ -308,7 +393,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
                     holder.morePhotosBadge.visibility = View.VISIBLE
                 }
                 holder.text.visibility = if (msg.body.isNotEmpty()) View.VISIBLE else View.GONE
-                holder.text.text = msg.body
+                holder.text.text = highlight(msg.body, theme)
             }
             msg.videoUri != null -> {
                 holder.imageFrame.visibility = View.VISIBLE
@@ -316,7 +401,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
                 val px = (180 * context.resources.displayMetrics.density).toInt()
                 ThumbnailLoader.load(holder.image, msg.videoUri, px, isVideo = true)
                 holder.text.visibility = if (msg.body.isNotEmpty()) View.VISIBLE else View.GONE
-                holder.text.text = msg.body
+                holder.text.text = highlight(msg.body, theme)
             }
             msg.audioUri != null -> {
                 holder.imageFrame.visibility = View.GONE
@@ -333,14 +418,14 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
                     android.text.style.RelativeSizeSpan(2.0f),
                     0, symbol.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
-                holder.text.text = span
+                holder.text.text = highlight(span, theme)
             }
             msg.fileUri != null -> {
                 holder.imageFrame.visibility = View.GONE
                 holder.text.visibility = View.VISIBLE
                 val name = msg.fileName ?: msg.fileMime ?: "File"
                 val caption = if (msg.body.isNotEmpty()) "\n${msg.body}" else ""
-                holder.text.text = "📎 $name\nOK to open$caption"
+                holder.text.text = highlight("📎 $name\nOK to open$caption", theme)
             }
             msg.mmsDownloadPending -> {
                 holder.imageFrame.visibility = View.GONE
@@ -355,12 +440,14 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
             msg.vcardUri != null -> {
                 holder.imageFrame.visibility = View.GONE
                 holder.text.visibility = View.VISIBLE
-                holder.text.text = "📇 Contact card — see Options to import"
+                // The message's own text, when it came with the card, goes below.
+                val caption = if (msg.body.isNotEmpty()) "\n${msg.body}" else ""
+                holder.text.text = highlight("📇 Contact card — see Options to import$caption", theme)
             }
             else -> {
                 holder.imageFrame.visibility = View.GONE
                 holder.text.visibility = View.VISIBLE
-                holder.text.text = msg.body
+                holder.text.text = highlight(msg.body, theme)
             }
         }
 
@@ -370,7 +457,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
 
         // Avatar next to incoming messages in group threads only — in a
         // one-to-one thread it'd just repeat the same face every row.
-        if (showAvatars && !msg.isOutgoing && msg.senderName != null) {
+        if (!msg.isOutgoing && msg.senderName != null) {
             holder.avatar.visibility = View.VISIBLE
             AvatarLoader.bind(holder.avatar, msg.address, msg.senderName)
         } else {
@@ -392,10 +479,8 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
     fun update(newItems: List<Message>, hasMore: Boolean = false, context: Context? = null) {
         if (context != null) {
             val t = ThemeHelper.getCurrentTheme(context)
-            val avatars = SettingsHelper.isShowAvatars(context)
-            if (t != theme || avatars != showAvatars) {
+            if (t != theme) {
                 theme = t
-                showAvatars = avatars
                 bubbleProtos.clear()
                 themeGeneration++
                 items = newItems
@@ -404,6 +489,7 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
                 return
             }
         }
+        markNewAtBottom(items, newItems)
         val oldDisplay: List<Message?> = (if (this.hasMore) listOf<Message?>(null) else emptyList()) + items
         val newDisplay: List<Message?> = (if (hasMore) listOf<Message?>(null) else emptyList()) + newItems
         items = newItems
@@ -419,6 +505,23 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
             }
             override fun areContentsTheSame(o: Int, n: Int) = oldDisplay[o] == newDisplay[n]
         }, false).dispatchUpdatesTo(this)
+    }
+
+    /** Messages that slide in: new ones at the end of the list. Not on the
+     *  first load, and not a real row taking over its "Sending" bubble
+     *  (same text, already shown). */
+    private val slideKeys = HashSet<Pair<Long, Boolean>>()
+
+    private fun markNewAtBottom(old: List<Message>, new: List<Message>) {
+        slideKeys.clear()
+        if (old.isEmpty()) return
+        val oldKeys = old.mapTo(HashSet()) { it.id to it.isMms }
+        val pendingBodies = old.filter { it.id < 0 }.mapTo(HashSet()) { it.body.trim() }
+        for (m in new.asReversed()) {
+            if ((m.id to m.isMms) in oldKeys) break
+            if (m.id >= 0 && m.isOutgoing && m.body.trim() in pendingBodies) continue
+            slideKeys.add(m.id to m.isMms)
+        }
     }
 
     /** Prepends an older batch of messages (from "Load More"), keeping

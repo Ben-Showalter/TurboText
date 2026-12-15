@@ -8,8 +8,16 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- Writing archives (Settings > Archive Options) to Documents: up to
+         Android 10, with requestLegacyExternalStorage below; Android 11+
+         uses All files access. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Reading the phone's pictures and videos for Choose Picture or
+         Video (MediaPickerActivity): READ_EXTERNAL_STORAGE up to Android
+         12, the READ_MEDIA_* pair from 13. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <!-- The notification-sounds folder (and the archive export folder) live
          at the root of shared storage, not inside this app's own sandboxed
          directory — on Android 11+ that needs "All files access" specifically,
@@ -43,18 +51,50 @@
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
+    <!-- The QR scanner for the voice setup code (scan/ScanQrActivity) uses these when present. -->
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <!-- No touchscreen required -->
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- Apps TurboText hands off to (Android 11+ hides others): the
+         gallery for pictures and videos, the file chooser, and the
+         contact picker. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PICK" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PICK" />
+            <data android:mimeType="vnd.android.cursor.dir/phone_v2" />
+        </intent>
+    </queries>
+
+    <!-- Finds the other Turbo apps' voice setup desks (Android 11+). -->
+    <queries>
+        <intent>
+            <action android:name="com.turbo.VOICE_SETUP" />
+        </intent>
+        <intent>
+            <action android:name="com.turbo.VOICE_SETUP_CHANGED" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TurboTextApplication"
         android:allowBackup="true"
         android:label="@string/app_name"
         android:icon="@drawable/ic_launcher_square"
-        android:theme="@style/Theme.TurboText">
+        android:theme="@style/Theme.TurboText"
+        android:requestLegacyExternalStorage="true">
 
         <!-- Conversation list: also the entry point when picked as default SMS handler.
              singleTask (not singleTop) so re-launching from outside the app — the
@@ -116,6 +156,26 @@
 
         <activity
             android:name=".MediaViewerActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".MediaPickerActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".WallpaperPickerActivity"
+            android:exported="false" />
+
+        <!-- Voice Key (Settings > Advanced, or OK after "No voice key…"): scan or paste the setup code. -->
+        <activity
+            android:name=".VoiceSetupActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="" />
+        <activity
+            android:name=".scan.ScanQrActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
             android:exported="false" />
 
         <activity
@@ -226,6 +286,16 @@
             android:name=".MmsSentReceiver"
             android:exported="false" />
 
+        <!-- Send Later: a scheduled message's time has come (ScheduledSends). -->
+        <receiver
+            android:name=".ScheduledSendReceiver"
+            android:exported="false" />
+
+        <!-- Sends texts and pictures that were waiting for a signal (SendRetry). -->
+        <receiver
+            android:name=".SendRetryReceiver"
+            android:exported="false" />
+
         <!-- Result of confirming a downloaded MMS to the carrier (MmsAcknowledger). -->
         <receiver
             android:name=".MmsAckSentReceiver"
@@ -279,5 +349,26 @@
             android:name=".KeepAliveService"
             android:exported="false" />
 
+            <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
+
+        <!-- The voice setup desk and its nudge, shared by the Turbo apps (voice/KeyShare.kt).
+             Any app may ask (the owner's choice). -->
+        <provider
+            android:name=".voice.KeyShareProvider"
+            android:authorities="${applicationId}.voicesetup"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.turbo.VOICE_SETUP" />
+            </intent-filter>
+        </provider>
+        <receiver
+            android:name=".voice.KeyChangedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.turbo.VOICE_SETUP_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

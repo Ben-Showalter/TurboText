@@ -181,11 +181,18 @@ class ReportAlarmReceiver : BroadcastReceiver() {
 /** After a restart or an app update: keep running in the background, and
  *  set the report's alarm again (alarms don't survive either). */
 class BootReceiver : BroadcastReceiver() {
+
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 BackgroundHost.ensureRunning(context)
                 ReportSender.schedule(context.applicationContext)
+                val app = context.applicationContext
+                Thread { StuckSends.sweep(app) }.start()
+                // Messages waiting for service lost their alarm too.
+                SendRetry.retryAll(context.applicationContext)
+                // Schedule Send alarms are gone too.
+                Thread { ScheduledSends.rescheduleAll(context.applicationContext) }.start()
             }
         }
     }

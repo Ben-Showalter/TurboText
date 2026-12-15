@@ -83,6 +83,20 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Reactions on this message, e.g. "👍 2  ❤️" (MessageReactions). -->
+    <TextView
+        android:id="@+id/bubbleReactions"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textSize="18sp"
+        android:layout_marginTop="-10dp"
+        android:paddingStart="5dp"
+        android:paddingEnd="5dp"
+        android:paddingTop="1dp"
+        android:paddingBottom="1dp"
+        android:translationZ="2dp"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/bubbleTime"
         android:layout_width="wrap_content"

@@ -92,15 +92,19 @@ object MessageSender {
                 }
             }.also { makeNamesUnique(it) }
         } catch (e: AttachmentPolicy.TooLargeException) {
+            AppLog.event("Attach", "not sent: ${e.message}")
             return e.message ?: "Attachment too large"
         } catch (e: Exception) {
             Log.e(TAG, "couldn't prepare attachment", e)
+            AppLog.event("Attach", "not sent: couldn't prepare the attachment: ${e.javaClass.simpleName}: ${e.message}")
             return "Couldn't prepare the attachment: ${e.message}"
         }
 
         // Group recipients go out in one consistent format — a test showed
         // "(555) 491-8332" and "+1 555-535-6558" in the same send, and only
         // one of them being handled correctly.
+        // Every picture message's recipients are cleaned in MmsTransmitter
+        // (MmsAddress); groups are also put in one consistent format here.
         val to = if (route == Route.MMS_GROUP) cleaned.map { repo.normalizePhoneNumber(it) } else cleaned
         onStatus("Sending…")
         val uri = MmsTransmitter.send(context, to, body, parts, groupMms = route == Route.MMS_GROUP)

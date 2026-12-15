@@ -1,7 +1,9 @@
 package com.turbotext.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Intent
+import com.turbotext.app.voice.ManagedConfig
 import android.view.accessibility.AccessibilityEvent
 
 /**
@@ -22,10 +24,17 @@ class KeyButtonAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         BackgroundHost.ensureRunning(this, helperRunning = true)
+        // Voice settings from an MDM, applied as they arrive (voice/ManagedConfig.kt).
+        ManagedConfig.unregister(this, mdmReceiver)
+        mdmReceiver = ManagedConfig.register(this)
     }
+
+    private var mdmReceiver: BroadcastReceiver? = null
 
     override fun onUnbind(intent: Intent?): Boolean {
         BackgroundHost.ensureRunning(this, helperRunning = false)
+        ManagedConfig.unregister(this, mdmReceiver)
+        mdmReceiver = null
         return super.onUnbind(intent)
     }
 

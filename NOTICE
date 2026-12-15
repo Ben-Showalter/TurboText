@@ -1,0 +1,20 @@
+TurboText
+Copyright Ben Showalter
+
+Voice typing setup (voice/WhisperVoiceInputHelper, voice/SetupCode, voice/VoiceSettings,
+VoiceSetupActivity) is from TurboType (https://github.com/Ben-Showalter/TurboType), by the
+same author.
+
+The QR setup-code scanner (scan/ScanQrActivity, scan/QrDecoder) is from TurboCal
+(https://github.com/Ben-Showalter/TurboCal), by the same author, and uses ZXing core
+(https://github.com/zxing/zxing), licensed under the Apache License, Version 2.0.
+
+tools/setup-code/ is TurboType's copy of the setup-code page from Flip-DumbPhoneGuide and
+includes qrcode-generator 1.4.4 by Kazuhiko Arase
+(https://github.com/kazuhikoarase/qrcode-generator), MIT license. It runs on a computer and is
+not part of the app.
+
+Other credits: the T9 dictionary is from Traditional T9 (assets/t9), the notification sounds
+are from AOSP (assets/sounds/NOTICE.txt), the Conversation Backgrounds are credited in
+assets/wallpapers/NOTICE.txt, and the MMS structure was ported from DPAD Messaging (MIT, see
+docs/queued-mms-dpad-port.md).

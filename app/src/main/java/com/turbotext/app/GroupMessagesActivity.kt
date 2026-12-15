@@ -51,12 +51,67 @@ class GroupMessagesActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         loadGroups()
+        registerMessageObserver()
+        MessageEvents.addListener(messageEvents)
     }
 
+    override fun onPause() {
+        super.onPause()
+        MessageEvents.removeListener(messageEvents)
+        if (observerRegistered) {
+            contentResolver.unregisterContentObserver(messageObserver)
+            observerRegistered = false
+        }
+        reloadHandler.removeCallbacks(reloadRunnable)
+    }
+
+    // Reloads when a message arrives or changes while this list is open —
+    // it used to update only when reopened. Same three URIs and debounce
+    // as the main list (MainActivity).
+    private val reloadHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val reloadRunnable = Runnable { if (!isFinishing && !isDestroyed) loadGroups() }
+    private val messageObserver = object : android.database.ContentObserver(reloadHandler) {
+        override fun onChange(selfChange: Boolean) {
+            reloadHandler.removeCallbacks(reloadRunnable)
+            reloadHandler.postDelayed(reloadRunnable, 800)
+        }
+    }
+    private var observerRegistered = false
+
+    /** A new message: the receiver has already moved its group to the top
+     *  of GroupThreadsCache, so show that at once, with no query. The
+     *  observer's full reload still follows. */
+    private val messageEvents = MessageEvents.Listener {
+        val cached = GroupThreadsCache.get() ?: return@Listener
+        if (isFinishing || isDestroyed || cached == shownGroups) return@Listener
+        show(cached)
+        emptyView.visibility = if (cached.isEmpty()) View.VISIBLE else View.GONE
+        android.util.Log.i("TurboTextPerf", "groups list re-rendered from cache")
+    }
+
+    /** What the list shows now, so an unchanged cache isn't redrawn. */
+    private var shownGroups: List<Conversation>? = null
+
+    private fun show(groups: List<Conversation>) {
+        shownGroups = groups
+        adapter.update(groups, this)
+    }
+
+    private fun registerMessageObserver() {
+        if (observerRegistered) return
+        for (uri in listOf("content://mms-sms/", "content://sms", "content://mms")) {
+            contentResolver.registerContentObserver(android.net.Uri.parse(uri), true, messageObserver)
+        }
+        observerRegistered = true
+    }
+
+    private val refreshGate = RefreshGate()
+
     private fun loadGroups() {
+        val ticket = refreshGate.start()
         val cached = GroupThreadsCache.get()
         if (cached != null) {
-            adapter.update(cached, this)
+            show(cached)
             emptyView.visibility = if (cached.isEmpty()) View.VISIBLE else View.GONE
             // Fast pass: getGroupThreads() below takes seconds, so a thread
             // that was just opened and read would keep its ● / accent
@@ -66,12 +121,14 @@ class GroupMessagesActivity : AppCompatActivity() {
                 val unreadIds = repo.unreadThreadIds()
                 val patched = cached.map { it.copy(unread = it.threadId in unreadIds) }
                 if (patched != cached) runOnUiThread {
-                    if (!isFinishing && !isDestroyed) adapter.update(patched, this)
+                    if (!isFinishing && !isDestroyed && refreshGate.isLatest(ticket)) show(patched)
                 }
             }.start()
         }
         Thread {
             val groups = repo.getGroupThreads()
+            // A newer reload started meanwhile: let that one decide.
+            if (!refreshGate.isLatest(ticket)) return@Thread
             GroupThreadsCache.put(groups)
             // Skip the redundant re-render (and the full rebind/refocus
             // that comes with it) when nothing actually changed since the
@@ -80,8 +137,9 @@ class GroupMessagesActivity : AppCompatActivity() {
             // cache-then-live flow that never got the same treatment.
             if (groups == cached) return@Thread
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                adapter.update(groups, this)
+                if (isFinishing || isDestroyed || !refreshGate.isLatest(ticket)) return@runOnUiThread
+                show(groups)
+                android.util.Log.i("TurboTextPerf", "groups list re-rendered from query")
                 emptyView.visibility = if (groups.isEmpty()) View.VISIBLE else View.GONE
             }
         }.start()
@@ -132,7 +190,7 @@ class GroupMessagesActivity : AppCompatActivity() {
                 Thread {
                     val groups = repo.getGroupThreads()
                     runOnUiThread {
-                        if (!isFinishing && !isDestroyed) adapter.update(groups, this)
+                        if (!isFinishing && !isDestroyed) show(groups)
                     }
                 }.start()
             }
@@ -259,18 +317,18 @@ class GroupMessagesActivity : AppCompatActivity() {
     private fun showOptions() {
         val group = focusedGroup
         val options = if (group != null) {
-            arrayOf("Nickname Group", "Add Person to Group", "Mark All as Read", "Archive All Groups", "Move to Trash")
+            arrayOf("Show Members", "Nickname Group", "Add Person to Group", "Mark All as Read", "Move to Trash")
         } else {
-            arrayOf("New Group Message", "Mark All as Read", "Archive All Groups")
+            arrayOf("New Group Message", "Mark All as Read")
         }
         AlertDialog.Builder(this)
             .setTitle("Options")
             .setItems(options) { _, which ->
                 when (options[which]) {
+                    "Show Members" -> group?.let { GroupMembers.show(this, it.threadId, it.displayName) }
                     "Nickname Group" -> group?.let { promptNickname(it) }
                     "Add Person to Group" -> group?.let { addPersonToGroup(it) }
                     "Mark All as Read" -> ReadAll.run(this) { loadGroups() }
-                    "Archive All Groups" -> archiveAllGroups()
                     "Move to Trash" -> group?.let { trashGroup(it) }
                     "New Group Message" -> startNewGroup()
                 }
@@ -301,53 +359,8 @@ class GroupMessagesActivity : AppCompatActivity() {
                 Toast.makeText(this, "Moved to trash", Toast.LENGTH_SHORT).show()
                 Thread {
                     val groups = repo.getGroupThreads()
-                    runOnUiThread { if (!isFinishing && !isDestroyed) adapter.update(groups, this) }
+                    runOnUiThread { if (!isFinishing && !isDestroyed) show(groups) }
                 }.start()
-            }
-        }.start()
-    }
-
-    /** Same mechanism as the main conversation list's archive-all — one
-     *  combined plain-text file covering every group conversation, in
-     *  Internal Storage/Documents/Archived conversations/, browsable
-     *  outside the app. */
-    private fun archiveAllGroups() {
-        Thread {
-            try {
-                val groups = repo.getGroupThreads()
-                val documentsDir = android.os.Environment.getExternalStoragePublicDirectory(
-                    android.os.Environment.DIRECTORY_DOCUMENTS
-                )
-                val dir = java.io.File(documentsDir, "Archived conversations")
-                dir.mkdirs()
-                for (group in groups) {
-                    val messages = repo.getMessages(group.threadId)
-                    val safeName = group.displayName.replace(Regex("[^A-Za-z0-9]"), "_")
-                    val file = java.io.File(dir, "${safeName}_${System.currentTimeMillis()}.txt")
-                    val sb = StringBuilder()
-                    sb.append("Group conversation: ${group.displayName} (${group.address})\n")
-                    sb.append("Archived: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}\n\n")
-                    for (msg in messages) {
-                        val who = if (msg.isOutgoing) "Me" else (msg.senderName ?: group.displayName)
-                        val time = java.text.DateFormat.getDateTimeInstance(
-                            java.text.DateFormat.SHORT, java.text.DateFormat.SHORT
-                        ).format(java.util.Date(msg.date))
-                        sb.append("[$time] $who: ${msg.body}\n")
-                        if (msg.imageUri != null) sb.append("  [Picture attached — not included in this text archive]\n")
-                    }
-                    file.writeText(sb.toString())
-                }
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this, "Archived ${groups.size} groups to ${dir.absolutePath}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this, "Archive failed: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
             }
         }.start()
     }

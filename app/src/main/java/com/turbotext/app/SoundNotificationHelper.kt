@@ -75,7 +75,8 @@ object SoundNotificationHelper {
         sender: String? = null,
         preview: String? = null
     ) {
-        val soundPath = SettingsHelper.getNotificationSoundPath(context)
+        // This conversation's special sound (Contact Options), or the default.
+        val soundPath = SettingsHelper.soundFor(context, address)
         val vibratePattern = SettingsHelper.getVibratePattern(context)
         // Do Not Disturb and the ringer switch decide whether this alert
         // may sound or buzz right now (see DndHelper). Repeats are still
@@ -93,10 +94,10 @@ object SoundNotificationHelper {
         CoverScreenNotifier.notify(context, address.hashCode(), coverText)
 
         if (soundPath != null && level == DndHelper.Level.FULL) {
-            if (File(soundPath).exists()) {
+            if (NotificationSounds.exists(context, soundPath)) {
                 playSoundWithWakeup(context, soundPath)
             } else {
-                Log.w(TAG, "configured sound file no longer exists: $soundPath")
+                Log.w(TAG, "configured sound no longer exists: $soundPath")
             }
         }
         if (vibratePattern != null && level != DndHelper.Level.SILENT) {
@@ -173,6 +174,42 @@ object SoundNotificationHelper {
         }
     }
 
+    /** The sound being previewed in the sound list, if any. */
+    private var previewPlayer: MediaPlayer? = null
+
+    /** Plays [ref] as a preview, stopping the previous one first, so
+     *  scrolling through the sound list plays only the one highlighted. */
+    fun preview(context: Context, ref: String) {
+        stopPreview()
+        try {
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            NotificationSounds.setDataSource(context, mp, ref)
+            mp.setOnCompletionListener { if (previewPlayer === it) previewPlayer = null; it.release() }
+            mp.setOnErrorListener { player, _, _ -> if (previewPlayer === player) previewPlayer = null; player.release(); true }
+            mp.prepare()
+            mp.start()
+            previewPlayer = mp
+        } catch (e: Exception) {
+            Log.w(TAG, "couldn't preview $ref", e)
+        }
+    }
+
+    fun stopPreview() {
+        val mp = previewPlayer ?: return
+        previewPlayer = null
+        try {
+            mp.stop()
+        } catch (_: Exception) {
+        }
+        mp.release()
+    }
+
     fun playSound(context: Context, path: String) {
         try {
             val mp = MediaPlayer()
@@ -184,7 +221,8 @@ object SoundNotificationHelper {
                         .build()
                 )
             }
-            mp.setDataSource(path)
+            // A file, a built-in sound or one of the phone's own.
+            NotificationSounds.setDataSource(context, mp, path)
             mp.setOnCompletionListener { it.release() }
             mp.setOnErrorListener { player, _, _ -> player.release(); true }
             mp.prepare()
@@ -238,7 +276,7 @@ class SoundAlarmReceiver : BroadcastReceiver() {
         val sender = intent.getStringExtra("sender")
         // Checked on every repeat: Do Not Disturb may have come on since.
         val level = DndHelper.level(context, sender)
-        val soundPath = SettingsHelper.getNotificationSoundPath(context)
+        val soundPath = SettingsHelper.soundFor(context, address)
         if (soundPath != null && level == DndHelper.Level.FULL) SoundNotificationHelper.playSoundWithWakeup(context, soundPath)
         val vibratePattern = SettingsHelper.getVibratePattern(context)
         if (vibratePattern != null && level != DndHelper.Level.SILENT) VibrationPatterns.play(context, vibratePattern)

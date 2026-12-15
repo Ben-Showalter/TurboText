@@ -34,6 +34,14 @@ object ConversationListCache {
         cached = list.map { if (it.threadId == threadId && it.unread) it.copy(unread = false) else it }
     }
 
+    /** A text just arrived in [threadId]: move it up with the new preview, unread, without
+     *  waiting for the full list query (IncomingUpdate). */
+    @Synchronized
+    fun incoming(threadId: Long, snippet: String, date: Long) {
+        val list = cached ?: return
+        cached = IncomingUpdate.moveConversation(list, threadId, snippet, date)
+    }
+
     /** Same as [markThreadRead], for every thread at once. */
     fun markAllRead() {
         val list = cached ?: return

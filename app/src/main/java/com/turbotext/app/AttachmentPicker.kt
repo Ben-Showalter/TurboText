@@ -27,9 +27,15 @@ import java.io.File
  */
 class AttachmentPicker(
     private val activity: AppCompatActivity,
+    /** The picture picker's Options > Record Audio: the screen's own recorder. */
+    private val onRecordAudio: () -> Unit = {},
     private val onAttached: (List<OutgoingAttachment>) -> Unit
 ) {
     companion object {
+        /** Set by the picture picker when one of its Options was chosen
+         *  instead of a picture: photo, video, audio, contact or file. */
+        const val EXTRA_ACTION = "com.turbotext.app.ATTACH_ACTION"
+
         const val REQ_PHOTO = 400
         const val REQ_GALLERY = 401
         const val REQ_CONTACT = 403
@@ -45,23 +51,6 @@ class AttachmentPicker(
     /** Where the camera app was asked to save the photo/video being taken. */
     private var captureUri: Uri? = null
     private var captureMime = "image/jpeg"
-
-    /** "Attach" submenu. [onAudio] starts the screen's own voice-memo
-     *  recorder. */
-    fun showAttachMenu(onAudio: () -> Unit) {
-        val options = arrayOf("Photo or Video from Gallery", "Audio Recording", "Contact", "File")
-        AlertDialog.Builder(activity)
-            .setTitle("Attach")
-            .setItems(options) { _, which ->
-                when (options[which]) {
-                    "Photo or Video from Gallery" -> pickFromGallery()
-                    "Audio Recording" -> onAudio()
-                    "Contact" -> pickContact()
-                    "File" -> pickFile()
-                }
-            }
-            .show()
-    }
 
     private fun hasCamera(): Boolean {
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
@@ -114,16 +103,11 @@ class AttachmentPicker(
         launch(intent, REQ_VIDEO, "camera")
     }
 
+    /** TurboText's own grid of the phone's pictures and videos
+     *  (MediaPickerActivity). The gallery app answered a pick request
+     *  with its file browser, so it isn't asked any more. */
     fun pickFromGallery() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
-            // Pickers that support it let you choose several; the rest
-            // still return one, and Attach can be used again to add more.
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addCategory(Intent.CATEGORY_OPENABLE)
-        }
-        activity.startActivityForResult(Intent.createChooser(intent, "Choose Photos or Videos"), REQ_GALLERY)
+        activity.startActivityForResult(Intent(activity, MediaPickerActivity::class.java), REQ_GALLERY)
     }
 
     fun pickFile() {
@@ -155,6 +139,15 @@ class AttachmentPicker(
             }
             REQ_GALLERY, REQ_FILE -> {
                 if (!ok) return true
+                when (data?.getStringExtra(EXTRA_ACTION)) {
+                    null -> {}
+                    "photo" -> { takePhoto(); return true }
+                    "video" -> { recordVideo(); return true }
+                    "audio" -> { onRecordAudio(); return true }
+                    "contact" -> { pickContact(); return true }
+                    "file" -> { pickFile(); return true }
+                    else -> return true
+                }
                 // A multiple choice comes back in clipData; a single one
                 // in data (some pickers fill both for one item).
                 val uris = ArrayList<Uri>()

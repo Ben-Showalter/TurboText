@@ -39,8 +39,21 @@ class MainActivity : AppCompatActivity() {
     }
     private var observerRegistered = false
 
-    // WRITE/READ_EXTERNAL_STORAGE are declared in the manifest with
-    // maxSdkVersion="28" (scoped storage replaces them from API 29 on —
+    /** A text just arrived (SmsDeliverReceiver already moved its conversation up in
+     *  ConversationListCache): show that at once; the observer's full re-read follows. */
+    private var lastEventList: List<Conversation>? = null
+    private val listEvents = MessageEvents.Listener {
+        if (isFinishing || isDestroyed) return@Listener
+        val cached = ConversationListCache.get() ?: return@Listener
+        if (cached == lastEventList) return@Listener
+        lastEventList = cached
+        adapter.update(cached, this)
+    }
+
+    // WRITE_EXTERNAL_STORAGE is declared in the manifest with
+    // maxSdkVersion="28" (READ_EXTERNAL_STORAGE now goes to 32, but only
+    // the picture picker asks for it there — MediaPickerActivity)
+    // (scoped storage replaces them from API 29 on —
     // see MANAGE_EXTERNAL_STORAGE, requested separately via
     // NotificationSettingsActivity, for the one place this app still
     // needs broad storage access on newer versions). Above that level the
@@ -96,10 +109,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Retried every resume (not just first launch) so the Turbo Key
-        // file appears on external storage as soon as "All files access"
-        // is granted, without needing a reinstall.
-        GroqConfig.ensureKeyFileExists()
+        // Drops the old Groq key copy and trusted number (cheap, harmless to repeat).
+        com.turbotext.app.voice.VoiceSettings.forgetGroqSettings(this)
+        // One voice setup for all the Turbo apps: copy a newer one, and follow the MDM's.
+        com.turbotext.app.voice.KeyShare.syncAsync(this)
         // The Background Helper may have just been turned on or off.
         BackgroundHost.ensureRunning(this)
         if (hasAllPermissions()) {
@@ -144,6 +157,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         if (observerRegistered) {
             contentResolver.unregisterContentObserver(messageObserver)
+            MessageEvents.removeListener(listEvents)
             observerRegistered = false
         }
         reloadHandler.removeCallbacks(reloadRunnable)
@@ -163,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         contentResolver.registerContentObserver(
             android.provider.Telephony.Mms.CONTENT_URI, true, messageObserver
         )
+        MessageEvents.addListener(listEvents)
         observerRegistered = true
     }
 
@@ -248,6 +263,14 @@ class MainActivity : AppCompatActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALL) {
+            val number = pendingCallNumber ?: return
+            pendingCallNumber = null
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            // Without the call permission, the dial pad with the number filled in.
+            startCall(if (granted) DialerIntents.call(this, number) else DialerIntents.dial(this, number))
+            return
+        }
         if (hasAllPermissions()) {
             refreshConversations()
         }
@@ -317,8 +340,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val refreshGate = RefreshGate()
+
     private fun refreshConversations() {
         val startedAt = System.currentTimeMillis()
+        val ticket = refreshGate.start()
         android.util.Log.i("TurboTextPerf", "refreshConversations() started")
 
         // Show whatever's cached from a previous load immediately —
@@ -330,6 +356,7 @@ class MainActivity : AppCompatActivity() {
         val cachedList = ConversationListCache.get()
         if (cachedList != null) {
             adapter.update(cachedList, this)
+            lastEventList = cachedList
             findViewById<android.view.View>(R.id.emptyView).visibility =
                 if (cachedList.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
             android.util.Log.i("TurboTextPerf", "shown from cache instantly: ${System.currentTimeMillis() - startedAt}ms")
@@ -345,6 +372,12 @@ class MainActivity : AppCompatActivity() {
                 android.util.Log.i("TurboTextPerf", "getConversations() done: ${System.currentTimeMillis() - startedAt}ms, got ${list.size}")
                 list
             }
+            // A newer reload started meanwhile: its result is the one to
+            // show and cache, not this (possibly older) one.
+            if (!refreshGate.isLatest(ticket)) {
+                android.util.Log.i("TurboTextPerf", "newer refresh running, dropping this result")
+                return@Thread
+            }
             ConversationListCache.put(conversations)
             // Skip the redundant re-render (and the full rebind/refocus
             // that comes with it) when the live result is identical to
@@ -356,8 +389,9 @@ class MainActivity : AppCompatActivity() {
                 return@Thread
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || !refreshGate.isLatest(ticket)) return@runOnUiThread
                 adapter.update(conversations, this)
+                lastEventList = conversations
                 findViewById<android.view.View>(R.id.emptyView).visibility =
                     if (conversations.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
                 android.util.Log.i("TurboTextPerf", "refreshConversations() rendered: ${System.currentTimeMillis() - startedAt}ms")
@@ -383,9 +417,9 @@ class MainActivity : AppCompatActivity() {
         // move the highlight, center/OK selects) — no touch needed.
         val convo = focusedConversation
         val options = if (convo != null) {
-            arrayOf("Mark All as Read", "Move to Trash", "Archive All Conversations", "Add to Contacts", "Trash Bin", "Settings")
+            arrayOf("Contact Options", "Mark All as Read", "Move to Trash", "Trash Bin", "Settings")
         } else {
-            arrayOf("Mark All as Read", "Archive All Conversations", "Trash Bin", "Settings")
+            arrayOf("Mark All as Read", "Trash Bin", "Settings")
         }
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Options")
@@ -394,10 +428,34 @@ class MainActivity : AppCompatActivity() {
                 when (choice) {
                     "Mark All as Read" -> ReadAll.run(this) { refreshConversations() }
                     "Move to Trash" -> convo?.let { trashConversation(it) }
-                    "Archive All Conversations" -> archiveAllConversations()
-                    "Add to Contacts" -> convo?.let { addToContacts(it) }
+                    "Contact Options" -> convo?.let { showContactOptions(it) }
                     "Trash Bin" -> startActivity(Intent(this, TrashBinActivity::class.java))
                     "Settings" -> startActivity(Intent(this, SettingsActivity::class.java))
+                }
+            }
+            .show()
+    }
+
+    /** Options > Contact Options for the highlighted conversation: add
+     *  them to contacts, give them their own notification sound, choose
+     *  the Conversation Background, or call (the SEND key does the same). */
+    private fun showContactOptions(convo: Conversation) {
+        val key = NotificationHelper.conversationKey(convo.threadId, convo.address)
+        val own = SettingsHelper.getConversationSound(this, key)
+        val soundLabel = "Special Notification Sound: ${own?.let { NotificationSounds.nameOf(this, it) } ?: "Default"}"
+        val backgroundLabel = "Conversation Background: " +
+            ConversationWallpaper.label(ConversationWallpaper.getChoice(this, convo.threadId))
+        val options = arrayOf("Add to Contacts", soundLabel, backgroundLabel, "Call (or press SEND)")
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(convo.displayName)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> addToContacts(convo)
+                    1 -> SoundPicker.show(this, "Sound for ${convo.displayName}", own, "Use default sound") { ref ->
+                        SettingsHelper.setConversationSound(this, key, ref)
+                    }
+                    2 -> if (convo.threadId > 0) WallpaperPickerActivity.open(this, convo.threadId, convo.displayName)
+                    3 -> callFocusedConversation()
                 }
             }
             .show()
@@ -410,10 +468,27 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CALL_PHONE), 600)
+            // Placed (or the dial pad opened) once the answer comes back.
+            pendingCallNumber = convo.address
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CALL_PHONE), REQ_CALL)
             return
         }
-        startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:${convo.address}")))
+        startCall(DialerIntents.call(this, convo.address))
+    }
+
+    /** The number to call once the call permission is answered. */
+    private var pendingCallNumber: String? = null
+    private val REQ_CALL = 600
+
+    /** Starts a call or dial-pad intent (aimed at the default phone app). */
+    private fun startCall(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (e: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "No phone app found", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: SecurityException) {
+            android.widget.Toast.makeText(this, "Not allowed to make calls", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Hands off to Android's own "insert new contact" flow, pre-filled
@@ -459,44 +534,7 @@ class MainActivity : AppCompatActivity() {
      *  own sandboxed storage. Each run gets its own dated subfolder so
      *  archiving again later doesn't mix this batch's files in with an
      *  earlier one. */
-    private fun archiveAllConversations() {
-        Thread {
-            try {
-                val conversations = repo.getConversations()
-                val documentsDir = android.os.Environment.getExternalStoragePublicDirectory(
-                    android.os.Environment.DIRECTORY_DOCUMENTS
-                )
-                val todayFolder = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                    .format(java.util.Date())
-                val dir = java.io.File(java.io.File(documentsDir, "Archived conversations"), todayFolder)
-                dir.mkdirs()
-                for (convo in conversations) {
-                    val messages = repo.getMessages(convo.threadId)
-                    val safeName = convo.displayName.replace(Regex("[^A-Za-z0-9]"), "_")
-                    val file = java.io.File(dir, "${safeName}_${System.currentTimeMillis()}.txt")
-                    val sb = StringBuilder()
-                    sb.append("Conversation with ${convo.displayName} (${convo.address})\n")
-                    sb.append("Archived: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}\n\n")
-                    for (msg in messages) {
-                        val who = if (msg.isOutgoing) "Me" else convo.displayName
-                        val time = java.text.DateFormat.getDateTimeInstance(
-                            java.text.DateFormat.SHORT, java.text.DateFormat.SHORT
-                        ).format(java.util.Date(msg.date))
-                        sb.append("[$time] $who: ${msg.body}\n")
-                        if (msg.imageUri != null) sb.append("  [Picture attached — not included in this text archive]\n")
-                    }
-                    file.writeText(sb.toString())
-                }
-                runOnUiThread {
-                    android.widget.Toast.makeText(this, "Archived ${conversations.size} conversations to ${dir.absolutePath}", android.widget.Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    android.widget.Toast.makeText(this, "Archive failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
-    }
+    // Archiving moved to Settings > Archive Options (ArchiveManager).
 
     // Physical softkeys on most feature-style Android phones map to these keycodes.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

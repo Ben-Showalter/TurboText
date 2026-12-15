@@ -39,6 +39,14 @@ class MediaViewerActivity : AppCompatActivity() {
         const val EXTRA_MIME = "mime"
         /** All of a message's pictures (String array), to page through. */
         const val EXTRA_IMAGE_URIS = "image_uris"
+        /** Opened from a message that can be reacted to: Options offers React. */
+        const val EXTRA_CAN_REACT = "can_react"
+        /** The React list's rows (ReactionDisplay.rows), from the
+         *  conversation: labels, and what each sends ("" for none). */
+        const val EXTRA_ROW_LABELS = "reaction_row_labels"
+        const val EXTRA_ROW_EMOJI = "reaction_row_emoji"
+        /** The emoji chosen with React, handed back to the conversation. */
+        const val EXTRA_REACTION = "reaction"
     }
 
     private var pages: List<Uri> = emptyList()
@@ -229,10 +237,33 @@ class MediaViewerActivity : AppCompatActivity() {
     }
 
     private fun showOptions() {
-        val options = arrayOf("Save to gallery", "Save to files")
+        val canReact = intent.getBooleanExtra(EXTRA_CAN_REACT, false)
+        val options = (if (canReact) listOf("React") else emptyList()) + listOf("Save to gallery", "Save to files")
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Options")
-            .setItems(options) { _, which -> saveToPhone(toFiles = which == 1) }
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "React" -> showReactionPicker()
+                    "Save to gallery" -> saveToPhone(toFiles = false)
+                    "Save to files" -> saveToPhone(toFiles = true)
+                }
+            }
+            .show()
+    }
+
+    /** React to the message this picture is in: the conversation sends
+     *  it. The one already sent is marked ✓; picking it again takes it back. */
+    private fun showReactionPicker() {
+        val labels = intent.getStringArrayExtra(EXTRA_ROW_LABELS) ?: return
+        val emoji = intent.getStringArrayExtra(EXTRA_ROW_EMOJI) ?: return
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("React")
+            .setItems(labels) { _, which ->
+                val chosen = emoji.getOrNull(which).orEmpty()
+                if (chosen.isEmpty()) return@setItems
+                setResult(android.app.Activity.RESULT_OK, android.content.Intent().putExtra(EXTRA_REACTION, chosen))
+                finish()
+            }
             .show()
     }
 
@@ -253,60 +284,5 @@ class MediaViewerActivity : AppCompatActivity() {
         super.onPause()
         videoView?.pause()
         updateCenterLabel()
-    }
-}
-
-/** Saves any attachment to the shared media folders. Used by the viewer
- *  and by the conversation Options menu. [toDownloads] puts it in
- *  Downloads/TurboText ("Save to files") whatever its type. */
-object MediaSaver {
-    fun save(context: android.content.Context, source: Uri, mimeIn: String?, toDownloads: Boolean = false): Boolean {
-        val resolver = context.contentResolver
-        val mime = mimeIn ?: resolver.getType(source) ?: "application/octet-stream"
-        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
-        val name = "TurboText_${System.currentTimeMillis()}.$ext"
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val (collection, dir) = when {
-                    toDownloads -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
-                    mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES
-                    mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
-                    mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC
-                    else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
-                }
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/TurboText")
-                }
-                val dest = resolver.insert(collection, values) ?: return false
-                resolver.openOutputStream(dest)?.use { out ->
-                    resolver.openInputStream(source)?.use { it.copyTo(out) } ?: return false
-                } ?: return false
-                true
-            } else {
-                // Pre-Q: write straight into the public folder and let the
-                // media scanner pick it up.
-                val dirName = when {
-                    toDownloads -> Environment.DIRECTORY_DOWNLOADS
-                    mime.startsWith("image/") -> Environment.DIRECTORY_PICTURES
-                    mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
-                    mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
-                    else -> Environment.DIRECTORY_DOWNLOADS
-                }
-                @Suppress("DEPRECATION")
-                val dir = java.io.File(Environment.getExternalStoragePublicDirectory(dirName), "TurboText")
-                dir.mkdirs()
-                val file = java.io.File(dir, name)
-                resolver.openInputStream(source)?.use { input ->
-                    file.outputStream().use { input.copyTo(it) }
-                } ?: return false
-                android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
-                true
-            }
-        } catch (e: Exception) {
-            android.util.Log.w("TurboTextAttach", "save failed", e)
-            false
-        }
     }
 }

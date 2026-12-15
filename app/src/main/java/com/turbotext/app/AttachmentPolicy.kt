@@ -32,10 +32,11 @@ object AttachmentPolicy {
      *  every US carrier we know of, sender and recipient side. */
     private const val DEFAULT_MAX_MESSAGE_BYTES = 600 * 1024
 
-    /** Even if a carrier allows more, the *recipient's* carrier may not —
-     *  messages over ~1 MB are often accepted, reported "sent", and then
-     *  silently dropped in transit. */
-    private const val HARD_CAP_BYTES = 1000 * 1024
+    /** Even if this phone's carrier allows more, the *recipient's*
+     *  carrier may not: bigger messages are accepted, reported "sent",
+     *  and then silently dropped in transit — pictures that "didn't always
+     *  go through". 600 KB is what every US carrier passes on. */
+    internal const val HARD_CAP_BYTES = 600 * 1024
 
     /** SMIL, headers, part names — what the PDU costs on top of the media. */
     private const val PDU_OVERHEAD_BYTES = 2 * 1024
@@ -154,7 +155,7 @@ object AttachmentPolicy {
         }
         bitmap.recycle()
         if (data.size > budget) throw TooLargeException("Couldn't shrink the picture enough to send")
-        Log.i(TAG, "picture ready: ${data.size}B at q$quality (budget ${budget}B)")
+        AppLog.event("Attach", "picture ready: ${data.size}B at q$quality (budget ${budget}B)")
         return part("image_${System.currentTimeMillis()}.jpg", "image/jpeg", data)
     }
 
@@ -166,7 +167,7 @@ object AttachmentPolicy {
 
     /** Phone cameras save pictures sideways and record the turn in EXIF;
      *  re-encoding drops that tag, so apply it to the pixels first. */
-    private fun rotateUpright(context: Context, uri: android.net.Uri, bitmap: Bitmap): Bitmap {
+    internal fun rotateUpright(context: Context, uri: android.net.Uri, bitmap: Bitmap): Bitmap {
         val degrees = try {
             context.contentResolver.openInputStream(uri)?.use {
                 when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {

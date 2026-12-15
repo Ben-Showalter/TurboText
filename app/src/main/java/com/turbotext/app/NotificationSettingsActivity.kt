@@ -87,28 +87,19 @@ class NotificationSettingsActivity : AppCompatActivity() {
         notificationSoundRow.text = if (path == null) {
             "Notification Sound: No Sound"
         } else {
-            "Notification Sound: ${File(path).nameWithoutExtension}"
+            "Notification Sound: ${NotificationSounds.nameOf(this, path)}"
         }
     }
 
+    /** The shared sound picker (SoundPicker); "No Sound" turns it off. */
     private fun showSoundPicker() {
-        if (promptForAllFilesAccess()) return
-        val sounds = SoundNotificationHelper.listAvailableSounds()
-        val options = mutableListOf("No Sound")
-        options.addAll(sounds.map { it.nameWithoutExtension })
-        AlertDialog.Builder(this)
-            .setTitle("Notification Sound")
-            .setItems(options.toTypedArray()) { _, which ->
-                if (which == 0) {
-                    SettingsHelper.setNotificationSoundPath(this, null)
-                } else {
-                    val chosen = sounds[which - 1]
-                    SettingsHelper.setNotificationSoundPath(this, chosen.absolutePath)
-                    SoundNotificationHelper.playSound(this, chosen.absolutePath)
-                }
-                updateSoundRowLabel()
-            }
-            .show()
+        SoundPicker.show(
+            this, "Notification Sound", SettingsHelper.getNotificationSoundPath(this), "No Sound",
+            beforeMyFiles = { promptForAllFilesAccess() }
+        ) { ref ->
+            SettingsHelper.setNotificationSoundPath(this, ref)
+            updateSoundRowLabel()
+        }
     }
 
     private fun updateVibrateRowLabel() {

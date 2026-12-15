@@ -7,7 +7,7 @@ import android.util.Log
 import java.io.File
 
 /** Records a voice memo for MMS attachment — separate from
- *  GroqVoiceInputHelper, which is tuned specifically for fast, cheap
+ *  WhisperVoiceInputHelper, which is tuned specifically for fast, cheap
  *  voice-to-text transcription (lower sample rate/bitrate, since Whisper
  *  doesn't need high fidelity). This one is meant to actually be
  *  listened to by whoever receives it, so it uses real audio quality

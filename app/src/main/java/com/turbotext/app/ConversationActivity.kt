@@ -1,5 +1,8 @@
 package com.turbotext.app
 
+import com.turbotext.app.voice.VoiceSettings
+import com.turbotext.app.voice.VoiceSetupOffer
+import com.turbotext.app.voice.WhisperVoiceInputHelper
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,10 +21,17 @@ import androidx.recyclerview.widget.RecyclerView
 
 class ConversationActivity : AppCompatActivity() {
 
+    companion object {
+        /** New Message opening this thread: text and attachments
+         *  (OutgoingAttachment.toHandoff) to put in the compose box. */
+        const val EXTRA_PREFILL_TEXT = "prefill_text"
+        const val EXTRA_PREFILL_ATTACHMENTS = "prefill_attachments"
+    }
+
     private lateinit var repo: SmsRepository
     private lateinit var engine: T9Engine
     private lateinit var inputController: T9InputController
-    private lateinit var voiceHelper: GroqVoiceInputHelper
+    private lateinit var voiceHelper: WhisperVoiceInputHelper
     private lateinit var messageAdapter: MessageAdapter
     private lateinit var messageList: RecyclerView
     private lateinit var composeText: EditText
@@ -55,6 +65,11 @@ class ConversationActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.contactName).text = displayName
         repo = SmsRepository(this)
+        shownLimit = SettingsHelper.getMessagesShown(this)
+        // A reaction whose message wasn't found: logged once each (no text).
+        MessageReactions.onNoMatch = { line -> if (loggedNoMatch.add(line)) AppLog.event("Reaction", line) }
+        bindTitleAvatar(displayName)
+        showWallpaper()
         engine = T9EngineHolder.get(this)
 
         messageList = findViewById(R.id.messageList)
@@ -72,7 +87,9 @@ class ConversationActivity : AppCompatActivity() {
         // by taking focus, so it should never intercept key events itself.
         messageList.isFocusable = false
         messageList.isFocusableInTouchMode = false
-        messageList.itemAnimator = null
+        // New messages at the bottom slide up into place; nothing else
+        // animates (a refresh or Sending → Sent stays instant).
+        messageList.itemAnimator = SlideUpItemAnimator(resources.displayMetrics.density)
         messageList.setItemViewCacheSize(6)
         messageAdapter = MessageAdapter(emptyList())
         messageList.adapter = messageAdapter
@@ -91,7 +108,9 @@ class ConversationActivity : AppCompatActivity() {
         inputController = T9InputController(
             engine = engine,
             outputView = composeText,
-            onModeChanged = { label -> softLeftLabel.text = label },
+            initialMode = SettingsHelper.getLastTypingMode(this),
+            // While a message is selected this softkey is Search instead.
+            onModeChanged = { label -> if (selectedMessageIndex == null) softLeftLabel.text = label },
             onSuggestionsChanged = { candidates, selected, windowSize -> renderSuggestions(candidates, selected, windowSize) },
             suggestionsBarView = suggestionsBar
         )
@@ -103,13 +122,19 @@ class ConversationActivity : AppCompatActivity() {
         // "T9Word" the layout happened to hardcode.
         softLeftLabel.text = inputController.currentLabel()
         val draft = DraftHelper.getDraft(this, address)
-        android.util.Log.i("TurboTextDraft", "onCreate restore: address=\"$address\" draft=${if (draft != null) "\"$draft\"" else "null"}")
+        android.util.Log.i("TurboTextDraft", "onCreate restore: address=\"$address\" draft=${draft?.let { "${it.length} chars" } ?: "none"}")
         draft?.let { inputController.setText(it) }
+        // Started from New Message for someone with a conversation already.
+        intent.getStringExtra(EXTRA_PREFILL_TEXT)?.takeIf { it.isNotBlank() }?.let { text ->
+            inputController.setText(if (draft.isNullOrBlank()) text else "$draft $text")
+        }
 
-        voiceHelper = GroqVoiceInputHelper(this)
+        voiceHelper = WhisperVoiceInputHelper(this)
         audioMemoRecorder = AudioMemoRecorder(this)
         attachments = PendingAttachments(this, attachmentIndicator)
-        picker = AttachmentPicker(this) { attachments.add(it) }
+        picker = AttachmentPicker(this, onRecordAudio = { startAudioMemoRecording() }) { attachments.add(it) }
+        OutgoingAttachment.fromHandoff(intent.getStringArrayListExtra(EXTRA_PREFILL_ATTACHMENTS))
+            .takeIf { it.isNotEmpty() }?.let { attachments.add(it) }
 
         // Not loaded here — onResume() always fires immediately after
         // onCreate() and handles the initial load itself, since it also
@@ -135,7 +160,36 @@ class ConversationActivity : AppCompatActivity() {
     // these queries were the main cause of the app feeling slow/freezing,
     // especially switching between screens.
 
+    /** Only the newest of overlapping loads/refreshes is shown. */
+    private val loadGate = RefreshGate()
+
+    /**
+     * A message arrived or changed (sent, delivered…): read only the
+     * thread's newest messages and merge them in (MessageCache.refreshRecent)
+     * — under a second, where re-reading the whole history took up to
+     * 19 s on a long thread and the new message waited for it. A thread
+     * not loaded yet gets the full load.
+     */
+    private fun refreshLatest() {
+        if (MessageCache.get(threadId) == null) {
+            loadMessages()
+            return
+        }
+        val ticket = loadGate.start()
+        val started = System.currentTimeMillis()
+        val app = applicationContext
+        Thread {
+            val merged = MessageCache.refreshRecent(app, threadId) ?: return@Thread
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !loadGate.isLatest(ticket)) return@runOnUiThread
+                showMessages(merged)
+                android.util.Log.i("TurboTextPerf", "live refresh: ${merged.size} messages in ${System.currentTimeMillis() - started}ms")
+            }
+        }.start()
+    }
+
     private fun loadMessages() {
+        val ticket = loadGate.start()
         val openedAt = System.currentTimeMillis()
         android.util.Log.i("TurboTextPerf", "loadMessages() started, threadId=$threadId")
 
@@ -157,24 +211,83 @@ class ConversationActivity : AppCompatActivity() {
                 val recent = repo.getRecentMessages(threadId, 12)
                 android.util.Log.i("TurboTextPerf", "fast query done: ${System.currentTimeMillis() - openedAt}ms, got ${recent.size} messages")
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isFinishing || isDestroyed || !loadGate.isLatest(ticket)) return@runOnUiThread
                     showMessages(recent)
                 }
             }
 
-            // ...then quietly fill in the rest of the history behind it.
-            // (Paginated "Load More" was tried here and pulled back —
-            // this phone's SMS provider has a fixed connection cost per
-            // query regardless of how much it returns, so loading in
-            // smaller batches didn't meaningfully help and just added an
-            // extra tap.)
-            val full = repo.getMessages(threadId)
-            android.util.Log.i("TurboTextPerf", "full query done: ${System.currentTimeMillis() - openedAt}ms, got ${full.size} messages")
+            // ...then quietly fill in the rest behind it: the newest
+            // Messages Shown (plus one, to know if there are older ones),
+            // or the whole history for "All". Reading the whole history
+            // made long threads sluggish: every new message re-checked it.
+            val cap = SettingsHelper.getMessagesShown(this)
+            val read = if (cap > 0) repo.getRecentMessages(threadId, cap + 1) else repo.getMessages(threadId)
+            android.util.Log.i("TurboTextPerf", "full query done: ${System.currentTimeMillis() - openedAt}ms, got ${read.size} messages")
+            // A long read can miss what arrived while it ran: fold the
+            // newest messages in again before showing it.
+            // Older messages already brought in with Load More are kept.
+            val base = if (cap > 0) MessageMerge.merge(MessageCache.get(threadId).orEmpty(), read) else read
+            val full = MessageMerge.merge(base, repo.getRecentMessages(threadId, 30))
+            if (!loadGate.isLatest(ticket)) {
+                // A live refresh ran meanwhile; keep its newest messages too.
+                MessageCache.get(threadId)?.let { newer ->
+                    MessageCache.put(threadId, MessageMerge.merge(full, newer.takeLast(30)))
+                } ?: MessageCache.put(threadId, full)
+                return@Thread
+            }
             MessageCache.put(threadId, full)
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || !loadGate.isLatest(ticket)) return@runOnUiThread
                 showMessages(full)
                 android.util.Log.i("TurboTextPerf", "rendered: ${System.currentTimeMillis() - openedAt}ms")
+            }
+        }.start()
+    }
+
+    /** How many messages are shown (Messages Shown, growing with each
+     *  Load More); 0 shows all. */
+    private var shownLimit = 0
+    private val loggedNoMatch = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var loadingOlder = false
+
+    /** Load More: reads the next batch of older messages and shows them
+     *  above, keeping the selection on the message it was on. */
+    private fun loadOlder() {
+        if (loadingOlder) return
+        loadingOlder = true
+        val step = SettingsHelper.getMessagesShown(this).takeIf { it > 0 } ?: ThreadWindow.DEFAULT
+        val known = MessageCache.get(threadId)
+        val have = known?.size ?: messageAdapter.currentItems().count { it.id >= 0 }
+        // The message at the top now (under the Load More row), to stay on it.
+        val keepKey = messageAdapter.currentItems().firstOrNull()?.let { it.id to it.isMms }
+        listeningIndicator.text = "Loading older messages…"
+        listeningIndicator.visibility = View.VISIBLE
+        Thread {
+            // One more than shown, to know whether there's still more.
+            val older = try {
+                repo.getMessagesPage(threadId, have, step + 1)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                loadingOlder = false
+                listeningIndicator.visibility = View.GONE
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val base = MessageCache.get(threadId) ?: known ?: messageAdapter.currentItems().filter { it.id >= 0 }
+                val all = MessageMerge.merge(older, base)
+                MessageCache.put(threadId, all)
+                // Shown so far plus the new batch (never fewer than now).
+                val shownNow = messageAdapter.currentItems().count { it.id >= 0 }
+                shownLimit = if (shownLimit <= 0) 0 else maxOf(shownLimit, shownNow) + step
+                showMessages(all)
+                val items = messageAdapter.currentItems()
+                val idx = keepKey?.let { k -> items.indexOfFirst { it.id == k.first && it.isMms == k.second } } ?: -1
+                if (idx >= 0) {
+                    val pos = idx + if (messageAdapter.hasLoadMoreRow()) 1 else 0
+                    selectedMessageIndex = pos
+                    messageAdapter.setSelectedPosition(pos)
+                    messageList.scrollToPosition(pos)
+                }
             }
         }.start()
     }
@@ -187,8 +300,14 @@ class ConversationActivity : AppCompatActivity() {
      *  the list when [ScrollRules] says so — a reload never pulls the
      *  user away from a message they scrolled back to. */
     private fun showMessages(messages: List<Message>) {
-        val merged = PendingSends.merge(threadId, messages)
-        if (merged == messageAdapter.currentItems()) return
+        // Only the newest [shownLimit] (Messages Shown); Load More for the rest.
+        val (window, hasOlder) = ThreadWindow.trim(messages, shownLimit)
+        // Messages set to send later go last, in time order.
+        val all = PendingSends.merge(threadId, window) +
+            ScheduledSends.bubblesFor(this, threadId).sortedBy { it.date }
+        // Reaction texts become reactions on the message they point at.
+        val merged = if (SettingsHelper.isShowReactions(this)) MessageReactions.apply(all) else all
+        if (merged == messageAdapter.currentItems() && hasOlder == messageAdapter.hasLoadMoreRow()) return
         val wasEmpty = messageAdapter.currentItems().isEmpty()
         val wasAtBottom = !messageList.canScrollVertically(1)
         val stick = ScrollRules.shouldStickToBottom(
@@ -197,7 +316,7 @@ class ConversationActivity : AppCompatActivity() {
             browsing = selectedMessageIndex != null,
             justSent = stickAfterSend
         )
-        messageAdapter.update(merged, context = this)
+        messageAdapter.update(merged, hasOlder, context = this)
         if (stick) {
             stickAfterSend = false
             scrollToBottom()
@@ -237,6 +356,10 @@ class ConversationActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 200)
             return
         }
+        if (!VoiceSettings.hasApiKey(this)) {
+            setupOffer.offer()
+            return
+        }
         if (voiceHelper.startRecording()) {
             listeningIndicator.text = "Recording…"
             listeningIndicator.visibility = View.VISIBLE
@@ -244,6 +367,8 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     private fun stopVoiceRecordingAndSend() {
+        // Nothing to send: e.g. the release after "No voice key…" was offered.
+        if (!voiceHelper.isRecording) return
         listeningIndicator.text = "Transcribing…"
         voiceHelper.stopRecordingAndTranscribe(
             onResult = { text ->
@@ -271,6 +396,7 @@ class ConversationActivity : AppCompatActivity() {
                     else -> InputMode.NUMBER
                 }
                 inputController.selectMode(newMode)
+                SettingsHelper.setLastTypingMode(this, newMode)
             }
             .show()
     }
@@ -287,18 +413,20 @@ class ConversationActivity : AppCompatActivity() {
             showMessageOptions(message)
             return
         }
-        val options = if (!attachments.isEmpty()) {
-            arrayOf("Take Photo", "Record Video", "Attach", "Remove Attachment", "Paste")
+        val options = (if (!attachments.isEmpty()) {
+            arrayOf("Attach", "Remove Attachment", "Paste")
         } else {
-            arrayOf("Take Photo", "Record Video", "Attach", "Paste")
-        }
+            arrayOf("Attach", "Paste")
+        }) + arrayOf("Schedule Send") + (if (address.contains(',')) arrayOf("Show Members") else emptyArray())
         AlertDialog.Builder(this)
             .setTitle("Options")
             .setItems(options) { _, which ->
                 when (options[which]) {
-                    "Take Photo" -> picker.takePhoto()
-                    "Record Video" -> picker.recordVideo()
-                    "Attach" -> picker.showAttachMenu { startAudioMemoRecording() }
+                    "Schedule Send" -> scheduleCurrentMessage()
+                    "Show Members" -> GroupMembers.show(
+                        this, threadId, findViewById<TextView>(R.id.contactName).text.toString()
+                    )
+                    "Attach" -> picker.pickFromGallery()
                     "Remove Attachment" -> {
                         attachments.clear()
                         Toast.makeText(this, "Attachment removed", Toast.LENGTH_SHORT).show()
@@ -337,7 +465,16 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     private fun showMessageOptions(message: Message) {
+        ScheduledSends.idForBubble(message)?.let { id ->
+            showScheduledOptions(message, id)
+            return
+        }
         val options = mutableListOf("Copy Text to Clipboard", "Forward Message", "Translate to English")
+        // Any message of ours that's done sending, sent or failed.
+        if (message.isOutgoing && message.id >= 0 && message.sendStatus !in setOf("sending", "waiting")) {
+            options.add(0, "Resend")
+        }
+        if (canReact(message)) options.add(0, "React")
         if (message.imageUri != null) options.add("Save to Gallery")
         if (message.videoUri != null) options.add("Play Video")
         if (message.videoUri != null || message.fileUri != null || message.audioUri != null) options.add("Save to Phone")
@@ -352,13 +489,15 @@ class ConversationActivity : AppCompatActivity() {
             .setTitle("Message Options")
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
+                    "Resend" -> resendMessage(message)
+                    "React" -> showReactionPicker(message)
                     "Copy Text to Clipboard" -> copyMessageText(message)
                     "Forward Message" -> forwardMessage(message)
                     "Translate to English" -> translateMessage(message)
                     "Save to Gallery" -> saveImageToGallery(message)
                     "Import Contact" -> importVcard(message)
                     "Play Audio" -> playVoiceMessage(message)
-                    "Play Video" -> message.videoUri?.let { openMediaViewer(it, "video/*") }
+                    "Play Video" -> message.videoUri?.let { openMediaViewer(it, "video/*", message) }
                     "Save to Phone" -> saveAttachmentToPhone(message)
                     "Open File" -> openFile(message)
                     "Download" -> downloadPendingMms(message)
@@ -414,7 +553,7 @@ class ConversationActivity : AppCompatActivity() {
             .setMessage("Please wait")
             .setCancelable(false)
             .show()
-        GroqTranslateHelper.translateToEnglish(
+        TranslateHelper.translateToEnglish(
             this,
             message.body,
             onResult = { translated ->
@@ -437,25 +576,111 @@ class ConversationActivity : AppCompatActivity() {
         )
     }
 
+    /** The left softkey's label while a message is selected: the
+     *  magnifying glass (ic_search) and "Search". */
+    private fun searchSoftkeyLabel(): CharSequence {
+        val label = android.text.SpannableString("  Search")
+        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_search)?.mutate()?.let { icon ->
+            val size = (softLeftLabel.textSize * 1.1f).toInt()
+            icon.setBounds(0, 0, size, size)
+            icon.setTint(softLeftLabel.currentTextColor)
+            label.setSpan(
+                android.text.style.ImageSpan(icon, android.text.style.DynamicDrawableSpan.ALIGN_BOTTOM),
+                0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return label
+    }
+
     private fun copyMessageText(message: Message) {
+        if (message.body.isBlank()) {
+            Toast.makeText(this, "No text to copy", Toast.LENGTH_SHORT).show()
+            return
+        }
         val clipboard = getSystemService(android.content.ClipboardManager::class.java)
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("message", message.body))
         Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
     }
 
+    /** Waits for this screen to have focus again (ClipboardPaste) —
+     *  Android won't hand the clipboard over while the menu is closing. */
     private fun pasteFromClipboard() {
-        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-        val clip = clipboard.primaryClip
-        if (clip == null || clip.itemCount == 0) {
-            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-            return
+        ClipboardPaste.request(this) { text -> inputController.appendVoiceResult(text) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ClipboardPaste.onWindowFocus(this)
+    }
+
+    /**
+     * Sends [message] (text and attachments) again to this conversation,
+     * as a new message. The text goes as it was, signature included. A
+     * failed message's old copy is removed, so it isn't shown twice.
+     */
+    private fun resendMessage(message: Message) {
+        AlertDialog.Builder(this)
+            .setTitle("Resend?")
+            .setMessage("Send this message again?")
+            .setPositiveButton("Resend") { _, _ ->
+                Thread {
+                    val attachments = resendAttachments(message)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (message.body.isBlank() && attachments.isEmpty()) {
+                            Toast.makeText(this, "Nothing to resend", Toast.LENGTH_SHORT).show()
+                            return@runOnUiThread
+                        }
+                        exitSelectionMode()
+                        stickAfterSend = true
+                        PendingSends.send(
+                            this, threadId, address.split(","), message.body, attachments,
+                            onDone = { error ->
+                                if (error != null) {
+                                    if (!isFinishing && !isDestroyed) Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                                } else if (message.sendStatus == "failed") {
+                                    removeRow(message)
+                                }
+                            }
+                        )
+                    }
+                }.start()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** The attachments [message] carried, ready to send again. */
+    private fun resendAttachments(message: Message): List<OutgoingAttachment> {
+        val found = LinkedHashMap<String, String>() // uri -> fallback type
+        message.imageUris.forEach { found[it] = "image/jpeg" }
+        message.imageUri?.let { found.putIfAbsent(it, "image/jpeg") }
+        message.videoUri?.let { found[it] = "video/mp4" }
+        message.audioUri?.let { found[it] = "audio/mp4" }
+        message.vcardUri?.let { found[it] = "text/x-vcard" }
+        message.fileUri?.let { found[it] = message.fileMime ?: "application/octet-stream" }
+        return found.mapNotNull { (uri, mime) ->
+            try {
+                OutgoingAttachment.fromUri(this, Uri.parse(uri), mime)
+            } catch (e: Exception) {
+                android.util.Log.w("TurboTextSend", "couldn't reattach $uri", e)
+                null
+            }
         }
-        val text = clip.getItemAt(0).coerceToText(this).toString()
-        if (text.isEmpty()) {
-            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-            return
-        }
-        inputController.appendVoiceResult(text)
+    }
+
+    /** Deletes a failed message's own row once its resend went out. */
+    private fun removeRow(message: Message) {
+        Thread {
+            try {
+                val table = if (message.isMms) "mms" else "sms"
+                contentResolver.delete(Uri.parse("content://$table/${message.id}"), null, null)
+                MessageCache.remove(threadId)
+                MessageEvents.changed(threadId)
+            } catch (e: Exception) {
+                android.util.Log.w("TurboTextSend", "couldn't remove the failed copy", e)
+            }
+        }.start()
     }
 
     private fun forwardMessage(message: Message) {
@@ -558,8 +783,11 @@ class ConversationActivity : AppCompatActivity() {
      *  straight past it. Returns false if there's nowhere further to go
      *  in that direction. */
     private fun stepSelection(direction: Int): Boolean {
-        val current = selectedMessageIndex ?: return false
         val maxIndex = messageAdapter.itemCount - 1
+        // The list may have shrunk under the selection (a reaction folded
+        // away, a Sending bubble replaced): keep it on a real row.
+        val current = (selectedMessageIndex ?: return false).coerceAtMost(maxIndex)
+        if (current < 0) return false
         val targetIndex = current + direction
 
         val lm = messageList.layoutManager as LinearLayoutManager
@@ -571,6 +799,11 @@ class ConversationActivity : AppCompatActivity() {
             // top (or bottom) can still be reached. This is what lets the
             // first line of a long opening message scroll fully into view.
             val view = lm.findViewByPosition(current) ?: return false
+            // Only while the list can still move that way: at the very end
+            // a bubble's edge (reaction badge, time line) can sit a few
+            // pixels past the bottom, and scrolling by nothing kept Down
+            // from ever reaching the compose box.
+            if (!messageList.canScrollVertically(direction)) return false
             if (direction < 0 && view.top < 0) {
                 messageList.scrollBy(0, maxOf(direction * scrollStepPx(), view.top))
                 return true
@@ -588,6 +821,12 @@ class ConversationActivity : AppCompatActivity() {
             selectedMessageIndex = targetIndex
             messageAdapter.setSelectedPosition(targetIndex)
             messageList.scrollToPosition(targetIndex)
+        } else if (!messageList.canScrollVertically(direction)) {
+            // Can't scroll any further: go straight to it, so the key
+            // always does something.
+            selectedMessageIndex = targetIndex
+            messageAdapter.setSelectedPosition(targetIndex)
+            messageList.scrollToPosition(targetIndex)
         } else {
             // Tall message (or not yet measured, which we treat the same
             // way defensively) — scroll toward it gradually instead of
@@ -599,6 +838,7 @@ class ConversationActivity : AppCompatActivity() {
     }
 
     private fun exitSelectionMode() {
+        endSearch()
         selectedMessageIndex = null
         messageAdapter.setSelectedPosition(null)
         inputController.startCursorBlink()
@@ -615,7 +855,9 @@ class ConversationActivity : AppCompatActivity() {
     private fun setComposeAreaVisible(visible: Boolean) {
         val vis = if (visible) View.VISIBLE else View.GONE
         composeText.visibility = vis
-        softLeftLabel.visibility = vis
+        // The left softkey: the typing mode while composing, Search while
+        // a message is selected.
+        softLeftLabel.text = if (visible) inputController.currentLabel() else searchSoftkeyLabel()
     }
 
     /** While a message (or the Load More row) is selected, only these
@@ -625,6 +867,10 @@ class ConversationActivity : AppCompatActivity() {
     private fun handleSelectionModeKey(event: KeyEvent): Boolean {
         val index = selectedMessageIndex ?: return true
         when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (searchQuery != null) stepSearch(older = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT)
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_UP -> {
                 stepSelection(-1)
                 return true
@@ -634,7 +880,19 @@ class ConversationActivity : AppCompatActivity() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                activateSelectedMessage(index)
+                // Acted on at release: a short press opens the message, a
+                // long one (held until the key repeats) opens React, or
+                // copies the text of one that can't be reacted to.
+                if (event.repeatCount == 0) {
+                    okLongPressed = false
+                } else if (!okLongPressed) {
+                    okLongPressed = true
+                    selectedMessage(index)?.let { if (canReact(it)) showReactionPicker(it) else copyMessageText(it) }
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_SOFT_LEFT -> {
+                askSearch()
                 return true
             }
             KeyEvent.KEYCODE_SOFT_RIGHT -> {
@@ -642,11 +900,33 @@ class ConversationActivity : AppCompatActivity() {
                 return true
             }
             KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_BACK -> {
-                finish()
+                // Clear first ends a search, back to typing.
+                if (searchQuery != null) exitSelectionMode() else finish()
                 return true
             }
             else -> return true
         }
+    }
+
+    /** OK was held long enough to copy (handleSelectionModeKey); its
+     *  release then does nothing more. */
+    private var okLongPressed = false
+    private var pressedOkInSelection = false
+
+    /** OK released on a selected message: open it, unless it was held. */
+    private fun onSelectionOkReleased(): Boolean {
+        val index = selectedMessageIndex ?: return false
+        if (okLongPressed) {
+            okLongPressed = false
+            return true
+        }
+        activateSelectedMessage(index)
+        return true
+    }
+
+    private fun selectedMessage(adapterIndex: Int): Message? {
+        val realIndex = if (messageAdapter.hasLoadMoreRow()) adapterIndex - 1 else adapterIndex
+        return messageAdapter.currentItems().getOrNull(realIndex)
     }
 
     /** Center-key ("OK") on a focused message: do the obvious thing for
@@ -654,12 +934,16 @@ class ConversationActivity : AppCompatActivity() {
      *  play/stop a voice message, open a picture full screen, import a
      *  contact card. A plain text message falls back to the Options menu. */
     private fun activateSelectedMessage(adapterIndex: Int) {
+        if (adapterIndex == 0 && messageAdapter.hasLoadMoreRow()) {
+            loadOlder()
+            return
+        }
         val realIndex = if (messageAdapter.hasLoadMoreRow()) adapterIndex - 1 else adapterIndex
         val message = messageAdapter.currentItems().getOrNull(realIndex) ?: return
         when {
             message.audioUri != null -> toggleVoiceMessage(message)
-            message.imageUri != null -> openImages(message.imageUris)
-            message.videoUri != null -> openMediaViewer(message.videoUri, "video/*")
+            message.imageUri != null -> openImages(message.imageUris, message)
+            message.videoUri != null -> openMediaViewer(message.videoUri, "video/*", message)
             message.fileUri != null -> openFile(message)
             message.mmsDownloadPending -> downloadPendingMms(message)
             message.vcardUri != null -> importVcard(message)
@@ -669,7 +953,117 @@ class ConversationActivity : AppCompatActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VIEWER) {
+            // React from the picture viewer: find the message as it is now
+            // (its reactions may have changed) and send.
+            val key = reactingTo
+            reactingTo = null
+            val emoji = data?.getStringExtra(MediaViewerActivity.EXTRA_REACTION)
+            if (resultCode == android.app.Activity.RESULT_OK && key != null && emoji != null) {
+                messageAdapter.currentItems().firstOrNull { it.id == key.first && it.isMms == key.second }
+                    ?.let { sendReaction(it, emoji) }
+            }
+            return
+        }
         picker.handleResult(requestCode, resultCode, data)
+    }
+
+    // ---- Search Messages ----
+
+    /** The words being searched for, and the matching messages' ids,
+     *  newest first; [searchAt] is the one shown. Null when not searching. */
+    private var searchQuery: String? = null
+    private var searchMatches: List<Long> = emptyList()
+    private var searchAt = 0
+
+    /** The small search box over the conversation (SearchBoxDialog). */
+    private fun askSearch() {
+        SearchBoxDialog(this, searchQuery ?: "") { query -> startSearch(query) }.show()
+    }
+
+    /** Finds [query] in this conversation's messages (any case) and jumps
+     *  to the newest one; Left/Right then step to older/newer matches. */
+    private fun startSearch(query: String) {
+        // The whole history, not only what's on screen: a conversation
+        // first shows its newest messages while the rest loads.
+        if (MessageCache.get(threadId) == null) {
+            Toast.makeText(this, "Searching…", Toast.LENGTH_SHORT).show()
+            Thread {
+                val full = repo.getMessages(threadId)
+                MessageCache.put(threadId, full)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    showMessages(full)
+                    if (MessageCache.get(threadId) != null) startSearch(query)
+                }
+            }.start()
+            return
+        }
+        val items = messageAdapter.currentItems()
+        val matches = MessageSearch.matches(items, query)
+        if (matches.isEmpty()) {
+            endSearch()
+            Toast.makeText(this, "No messages with \"$query\"", Toast.LENGTH_SHORT).show()
+            return
+        }
+        searchQuery = query
+        searchMatches = matches
+        searchAt = 0
+        messageAdapter.searchWords = MessageSearch.words(query)
+        showSearchMatch()
+    }
+
+    /** Selects and scrolls to match [searchAt], and says which it is. */
+    private fun showSearchMatch() {
+        val id = searchMatches.getOrNull(searchAt) ?: return
+        val real = messageAdapter.currentItems().indexOfFirst { it.id == id }
+        if (real < 0) return
+        val position = if (messageAdapter.hasLoadMoreRow()) real + 1 else real
+        inputController.stopCursorBlink()
+        setComposeAreaVisible(false)
+        selectedMessageIndex = position
+        messageAdapter.setSelectedPosition(position)
+        messageList.scrollToPosition(position)
+        listeningIndicator.text = searchLine()
+        listeningIndicator.visibility = View.VISIBLE
+    }
+
+    /** Left (older) / Right (newer) while a search is showing. */
+    private fun stepSearch(older: Boolean) {
+        if (searchMatches.isEmpty()) return
+        val next = if (older) searchAt + 1 else searchAt - 1
+        if (next !in searchMatches.indices) {
+            Toast.makeText(this, if (older) "No older matches" else "No newer matches", Toast.LENGTH_SHORT).show()
+            return
+        }
+        searchAt = next
+        showSearchMatch()
+    }
+
+    /** The line under the messages: the magnifying glass (ic_search),
+     *  then '"dinner"  2 of 5', and '◀ older   newer ▶' under it. */
+    private fun searchLine(): CharSequence {
+        // Two lines, so the keys' hint never wraps in the middle.
+        val text = "  \"$searchQuery\"  ${searchAt + 1} of ${searchMatches.size}\n◀ older      newer ▶"
+        val line = android.text.SpannableString(text)
+        androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_search)?.mutate()?.let { icon ->
+            val size = (listeningIndicator.textSize * 1.1f).toInt()
+            icon.setBounds(0, 0, size, size)
+            icon.setTint(ThemeHelper.getCurrentTheme(this).accent)
+            line.setSpan(
+                android.text.style.ImageSpan(icon, android.text.style.DynamicDrawableSpan.ALIGN_BOTTOM),
+                0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return line
+    }
+
+    private fun endSearch() {
+        if (searchQuery == null) return
+        searchQuery = null
+        searchMatches = emptyList()
+        messageAdapter.searchWords = emptyList()
+        listeningIndicator.visibility = View.GONE
     }
 
     private fun sendCurrentMessage() {
@@ -720,6 +1114,75 @@ class ConversationActivity : AppCompatActivity() {
         )
     }
 
+    /** Options > Schedule Send: the typed message (and attachments) goes out
+     *  on a chosen day and time, at most a week ahead (ScheduledSends). */
+    private fun scheduleCurrentMessage() {
+        inputController.confirmPending()
+        val body = SettingsHelper.applySignature(this, inputController.currentText().trim())
+        val toSchedule = attachments.items
+        if (body.isEmpty() && toSchedule.isEmpty()) {
+            Toast.makeText(this, "Write a message first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pickSendTime(null) { at ->
+            inputController.setText("")
+            attachments.clear()
+            DraftHelper.clearDraft(this, address)
+            val app = applicationContext
+            Thread {
+                val entry = ScheduledSends.schedule(app, threadId, address.split(","), body, toSchedule, at)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (entry == null) {
+                        // Couldn't keep an attachment: put it all back.
+                        inputController.setText(body)
+                        attachments.restore(toSchedule)
+                        Toast.makeText(this, "Couldn't schedule that message", Toast.LENGTH_LONG).show()
+                    } else {
+                        stickAfterSend = true
+                        Toast.makeText(this, "Will send ${ScheduleLabels.whenText(at)}", Toast.LENGTH_SHORT).show()
+                        loadMessages()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    /** Day, then time (SendLaterPicker); [current] preselects them. */
+    private fun pickSendTime(current: Long?, onPicked: (Long) -> Unit) =
+        SendLaterPicker.pick(this, current, onPicked)
+
+    /** A scheduled bubble's options. */
+    private fun showScheduledOptions(message: Message, id: Long) {
+        val options = arrayOf("Send Now", "Change Time", "Cancel Scheduled Message", "Copy Text to Clipboard")
+        AlertDialog.Builder(this)
+            .setTitle("Scheduled ${ScheduleLabels.whenText(message.date)}")
+            .setItems(options) { _, which ->
+                when (options[which]) {
+                    "Send Now" -> {
+                        exitSelectionMode()
+                        stickAfterSend = true
+                        ScheduledSends.send(this, id)
+                    }
+                    "Change Time" -> pickSendTime(message.date) { at ->
+                        ScheduledSends.reschedule(this, id, at)
+                        Toast.makeText(this, "Will send ${ScheduleLabels.whenText(at)}", Toast.LENGTH_SHORT).show()
+                    }
+                    "Cancel Scheduled Message" -> {
+                        exitSelectionMode()
+                        val entry = ScheduledSends.cancel(this, id) ?: return@setItems
+                        // Back in the compose box, to edit or send.
+                        if (inputController.currentText().isEmpty()) inputController.setText(entry.body)
+                        attachments.restore(entry.attachments.map {
+                            OutgoingAttachment(it.mime, it.name, uri = Uri.fromFile(java.io.File(it.path)))
+                        })
+                    }
+                    "Copy Text to Clipboard" -> copyMessageText(message)
+                }
+            }
+            .show()
+    }
+
     /** Puts the text (and attachments) of a send that failed — here or
      *  from New Message — back in the compose box to try again. */
     private fun restoreFailedSends() {
@@ -731,7 +1194,52 @@ class ConversationActivity : AppCompatActivity() {
     // dispatchKeyEvent gets first crack at every physical key press, before
     // Android's normal focus system decides who handles it. That guarantees
     // typing/scrolling works no matter what view happens to have focus.
+
+    /** "No voice key. Set it up now? OK = yes" on the status line (TurboType's offer). Lazy, so
+     *  it's never built before listeningIndicator is found (AGENTS.md §9). */
+    private val setupOffer by lazy {
+        VoiceSetupOffer(this, { text ->
+            listeningIndicator.text = text
+            listeningIndicator.visibility = View.VISIBLE
+        }, { listeningIndicator.visibility = View.GONE })
+    }
+
+    private val micTaps = MicTaps()
+    private var cameraPressed = false
+
+    /** Mic press: hold to dictate; a quick second tap starts an audio message. */
+    private fun onMicPressed(event: KeyEvent) {
+        if (event.repeatCount != 0) return
+        if (micTaps.press(event.eventTime)) {
+            listeningIndicator.visibility = View.GONE
+            startAudioMemoRecording()
+        } else {
+            startVoiceRecording()
+        }
+    }
+
+    private fun onMicReleased(event: KeyEvent) {
+        when (micTaps.release(event.eventTime)) {
+            MicTaps.Release.TRANSCRIBE -> stopVoiceRecordingAndSend()
+            MicTaps.Release.DROP -> {
+                voiceHelper.cancelRecording()
+                listeningIndicator.visibility = View.GONE
+            }
+            MicTaps.Release.IGNORE -> {}
+        }
+    }
+
+    /** Camera key released (its press came here): take a picture. */
+    private fun onCameraReleased(event: KeyEvent) {
+        if (!cameraPressed) return
+        cameraPressed = false
+        AppLog.event("Camera", "key ${event.keyCode} (${KeyEvent.keyCodeToString(event.keyCode)}): taking a picture")
+        picker.takePhoto()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isVolumeKey(event.keyCode)) return handleVolumeKey(event)
+        if (setupOffer.onKey(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (isRecordingMemo) {
                 if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
@@ -740,7 +1248,17 @@ class ConversationActivity : AppCompatActivity() {
                 return true
             }
             if (selectedMessageIndex != null) {
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                    // Only a release whose press came while a message was
+                    // selected opens it (not the release of the OK that
+                    // closed a menu over this screen).
+                    if (event.repeatCount == 0) pressedOkInSelection = true
+                }
                 return handleSelectionModeKey(event)
+            }
+            if (CameraKey.matches(event.keyCode)) {
+                if (event.repeatCount == 0) cameraPressed = true
+                return true
             }
             when (event.keyCode) {
                 // Standard "send" key on basic-phone keypads.
@@ -757,10 +1275,10 @@ class ConversationActivity : AppCompatActivity() {
                     return true
                 }
                 in MicButtonKeyCodes.CODES -> {
-                    // Hold to record, release to send — key-repeat events
-                    // (repeatCount > 0) fire while held, so only react to
-                    // the initial press.
-                    if (event.repeatCount == 0) startVoiceRecording()
+                    // Hold to dictate, release to transcribe — key-repeat
+                    // events fire while held, so only the first press
+                    // counts. Two quick taps start an audio message.
+                    onMicPressed(event)
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
@@ -801,8 +1319,11 @@ class ConversationActivity : AppCompatActivity() {
                     // everything character by character first. Handling
                     // BACK the same as DEL here because on this phone the
                     // physical Clear key sends KEYCODE_BACK, not KEYCODE_DEL.
+                    // Only a fresh press leaves (TurboType): a held Clear
+                    // keeps deleting and stops at the start, rather than
+                    // leaving the conversation part way through the hold.
                     if (inputController.isCursorAtStart()) {
-                        finish()
+                        if (event.repeatCount == 0) finish()
                     } else {
                         inputController.onKeyDown(KeyEvent.KEYCODE_DEL, event)
                     }
@@ -818,8 +1339,18 @@ class ConversationActivity : AppCompatActivity() {
             }
         } else if (event.action == KeyEvent.ACTION_UP) {
             if (event.keyCode in MicButtonKeyCodes.CODES) {
-                stopVoiceRecordingAndSend()
+                onMicReleased(event)
                 return true
+            }
+            if (CameraKey.matches(event.keyCode)) {
+                onCameraReleased(event)
+                return true
+            }
+            if ((event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) &&
+                selectedMessageIndex != null && pressedOkInSelection
+            ) {
+                pressedOkInSelection = false
+                return onSelectionOkReleased()
             }
             if (inputController.onKeyUp(event.keyCode)) return true
         }
@@ -841,7 +1372,7 @@ class ConversationActivity : AppCompatActivity() {
     private var messageObserver: android.database.ContentObserver? = null
     private val reloadHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val reloadRunnable = Runnable {
-        loadMessages()
+        refreshLatest()
         SoundNotificationHelper.acknowledge(this, notificationKey())
     }
 
@@ -850,9 +1381,129 @@ class ConversationActivity : AppCompatActivity() {
      *  enough on its own. */
     private val messageEventListener = MessageEvents.Listener { changedThread ->
         if (changedThread == null || changedThread == threadId) {
+            // Redraw from memory at once — that's what puts a just-sent
+            // "Sending" bubble on screen the moment Send is pressed — then
+            // read the newest messages. One event per change, so only a
+            // short wait to group a send's few events.
+            MessageCache.get(threadId)?.let { showMessages(it) }
             reloadHandler.removeCallbacks(reloadRunnable)
-            reloadHandler.postDelayed(reloadRunnable, 300)
+            reloadHandler.postDelayed(reloadRunnable, 100)
         }
+    }
+
+    /** The Conversation Background behind the messages
+     *  (ConversationWallpaper): a pack picture or a gallery picture,
+     *  dimmed with the theme's background so the messages stay readable.
+     *  Loaded once the message area has its size. */
+    private fun showWallpaper() {
+        val image = findViewById<android.widget.ImageView>(R.id.wallpaper)
+        val dim = findViewById<View>(R.id.wallpaperDim)
+        if (!SettingsHelper.isConversationWallpaper(this)) {
+            android.util.Log.i("TurboTextWallpaper", "none: setting off")
+            return
+        }
+        val app = applicationContext
+        // Sized from the message list: the picture's own view is hidden
+        // (gone) until it has a picture, so it measures 0×0.
+        whenSized(findViewById<View>(R.id.messageList)) { w, h ->
+            Thread {
+                val bitmap = ConversationWallpaper.load(app, threadId, address, w, h)
+                val theme = ThemeHelper.getCurrentTheme(app)
+                // Dark: 60% of the background over it; Light: 55%.
+                val alpha = if (theme.isLight) 0x8C else 0x99
+                val contrast = bitmap?.let { contrastMap(it, theme.background, alpha) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || bitmap == null) return@runOnUiThread
+                    image.setImageBitmap(bitmap)
+                    image.visibility = View.VISIBLE
+                    dim.setBackgroundColor((theme.background and 0x00FFFFFF) or (alpha shl 24))
+                    dim.visibility = View.VISIBLE
+                    messageAdapter.translucentBubbles = true
+                    contrast?.let { startTimeContrast(it) }
+                }
+            }.start()
+        }
+    }
+
+    /** How bright each part of the dimmed background looks (a small grid). */
+    private fun contrastMap(bitmap: android.graphics.Bitmap, dim: Int, alpha: Int): BackgroundContrast? = try {
+        val cols = 24
+        val rows = 32
+        val small = android.graphics.Bitmap.createScaledBitmap(bitmap, cols, rows, true)
+        val pixels = IntArray(cols * rows)
+        small.getPixels(pixels, 0, cols, 0, 0, cols, rows)
+        if (small !== bitmap) small.recycle()
+        BackgroundContrast.fromPixels(pixels, cols, rows, dim, alpha)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Each visible message's time line takes a colour that contrasts
+     *  with the part of the background behind it — checked before every
+     *  frame (scrolling, new rows), changed only when it differs. */
+    private fun startTimeContrast(contrast: BackgroundContrast) {
+        val list = messageList
+        val shadowRadius = resources.displayMetrics.density
+        val rect = android.graphics.Rect()
+        list.viewTreeObserver.addOnPreDrawListener {
+            for (i in 0 until list.childCount) {
+                val row = list.getChildAt(i)
+                val time = row.findViewById<TextView>(R.id.bubbleTime) ?: continue
+                if (time.visibility != View.VISIBLE || time.width == 0) continue
+                time.getDrawingRect(rect)
+                list.offsetDescendantRectToMyCoords(time, rect)
+                val lum = contrast.brightnessUnder(rect.left, rect.top, rect.right, rect.bottom, list.width, list.height)
+                val color = BackgroundContrast.textColorFor(lum)
+                if (time.currentTextColor != color) {
+                    time.setTextColor(color)
+                    time.setShadowLayer(shadowRadius, 0f, 0f, BackgroundContrast.shadowFor(color))
+                }
+            }
+            true
+        }
+    }
+
+    /** Calls [then] with [view]'s size once it has been laid out. */
+    private fun whenSized(view: View, then: (Int, Int) -> Unit) {
+        if (view.width > 0 && view.height > 0) {
+            then(view.width, view.height)
+            return
+        }
+        view.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (view.width <= 0 || view.height <= 0) return
+                view.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                then(view.width, view.height)
+            }
+        })
+    }
+
+    /** The avatar left of the name in the top bar, the same image or
+     *  coloured initials as this thread's row in the lists (Show Avatars
+     *  setting). A group is bound the way getGroupThreads() builds its
+     *  row — members in the provider's order, nickname or member names —
+     *  so the colour matches; that lookup runs off the main thread. */
+    private fun bindTitleAvatar(displayName: String) {
+        val avatarView = findViewById<android.widget.ImageView>(R.id.contactAvatar)
+        if (!address.contains(',') && !address.contains(';')) {
+            AvatarLoader.bind(avatarView, address, displayName)
+            return
+        }
+        val app = applicationContext
+        Thread {
+            val members = if (threadId > 0) repo.getThreadParticipants(threadId) else emptyList()
+            val (groupAddress, groupNames) = if (members.size > 1) {
+                members.joinToString(",") to (
+                    GroupNicknameHelper.getNickname(app, threadId)
+                        ?: members.joinToString(", ") { ContactHelper.lookupName(app, it) ?: it }
+                    )
+            } else {
+                address to displayName
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) AvatarLoader.bind(avatarView, groupAddress, groupNames)
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -905,12 +1556,20 @@ class ConversationActivity : AppCompatActivity() {
         super.onPause()
         stopVoiceMessagePlayback()
         NotificationHelper.cancelForConversation(this, notificationKey())
+        // Leaving the thread: anything that arrived while it was open is
+        // read too, so the list doesn't show it bold.
+        if (threadId > 0) {
+            ConversationListCache.markThreadRead(threadId)
+            val id = threadId
+            val r = repo
+            Thread { r.markThreadRead(id) }.start()
+        }
         messageObserver?.let { contentResolver.unregisterContentObserver(it) }
         MessageEvents.removeListener(messageEventListener)
         reloadHandler.removeCallbacks(reloadRunnable)
         inputController.confirmPending()
         val text = inputController.currentText()
-        android.util.Log.i("TurboTextDraft", "onPause save: address=\"$address\" text=\"$text\"")
+        android.util.Log.i("TurboTextDraft", "onPause save: address=\"$address\" ${text.length} chars")
         DraftHelper.saveDraft(this, address, text)
     }
 
@@ -955,6 +1614,8 @@ class ConversationActivity : AppCompatActivity() {
                 prepare()
                 start()
             }
+            // The volume keys now change this playback's volume.
+            volumeControlStream = android.media.AudioManager.STREAM_MUSIC
             voiceMessagePlayingId = message.id
             messageAdapter.setPlayingAudioId(message.id)
         } catch (e: Exception) {
@@ -962,6 +1623,29 @@ class ConversationActivity : AppCompatActivity() {
             Toast.makeText(this, "Couldn't play voice message", Toast.LENGTH_SHORT).show()
             stopVoiceMessagePlayback()
         }
+    }
+
+    private fun isVolumeKey(code: Int) = code == KeyEvent.KEYCODE_VOLUME_UP ||
+        code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE
+
+    /** Volume keys: while a recording plays they change its volume (the
+     *  phone's volume bar shows); otherwise they act as they do anywhere.
+     *  The screen's own key handling used to swallow them. */
+    private fun handleVolumeKey(event: KeyEvent): Boolean {
+        val player = voiceMessagePlayer
+        val playing = try { player?.isPlaying == true } catch (e: Exception) { false }
+        if (!playing) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val direction = when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> android.media.AudioManager.ADJUST_RAISE
+                KeyEvent.KEYCODE_VOLUME_DOWN -> android.media.AudioManager.ADJUST_LOWER
+                else -> android.media.AudioManager.ADJUST_TOGGLE_MUTE
+            }
+            getSystemService(android.media.AudioManager::class.java)?.adjustStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC, direction, android.media.AudioManager.FLAG_SHOW_UI
+            )
+        }
+        return true
     }
 
     private fun stopVoiceMessagePlayback() {
@@ -973,6 +1657,7 @@ class ConversationActivity : AppCompatActivity() {
             it.release()
         }
         voiceMessagePlayer = null
+        volumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
         voiceMessagePlayingId = null
         messageAdapter.setPlayingAudioId(null)
     }
@@ -1041,22 +1726,103 @@ class ConversationActivity : AppCompatActivity() {
 
     /** Center-key action on a focused picture/video message — opens it
      *  full screen (zoom or play with OK, save with the right softkey). */
-    private fun openMediaViewer(uri: String, mime: String) {
-        startActivity(
-            android.content.Intent(this, MediaViewerActivity::class.java)
-                .putExtra(MediaViewerActivity.EXTRA_URI, uri)
-                .putExtra(MediaViewerActivity.EXTRA_MIME, mime)
-        )
+    private fun openMediaViewer(uri: String, mime: String, message: Message? = null) {
+        val intent = android.content.Intent(this, MediaViewerActivity::class.java)
+            .putExtra(MediaViewerActivity.EXTRA_URI, uri)
+            .putExtra(MediaViewerActivity.EXTRA_MIME, mime)
+        startViewer(intent, message)
+    }
+
+    /** Opens the viewer; for a message it can be reacted to, its Options
+     *  offer React, and the chosen emoji comes back in onActivityResult. */
+    private fun startViewer(intent: android.content.Intent, message: Message?) {
+        if (message != null && canReact(message)) {
+            reactingTo = message.id to message.isMms
+            // The same React list as in the conversation (names looked up now:
+            // only a few contacts, and only when there are reactions).
+            val rows = reactionRows(this, message)
+            intent.putExtra(MediaViewerActivity.EXTRA_CAN_REACT, true)
+            intent.putExtra(MediaViewerActivity.EXTRA_ROW_LABELS, rows.map { it.label }.toTypedArray())
+            intent.putExtra(MediaViewerActivity.EXTRA_ROW_EMOJI, rows.map { it.emoji.orEmpty() }.toTypedArray())
+            startActivityForResult(intent, REQ_VIEWER)
+        } else {
+            startActivity(intent)
+        }
     }
 
     /** A message's pictures, full screen — Left/Right steps through them
      *  when there's more than one. */
-    private fun openImages(uris: List<String>) {
-        startActivity(
+    private fun openImages(uris: List<String>, message: Message? = null) {
+        startViewer(
             android.content.Intent(this, MediaViewerActivity::class.java)
                 .putExtra(MediaViewerActivity.EXTRA_URI, uris.first())
                 .putExtra(MediaViewerActivity.EXTRA_MIME, "image/*")
-                .putExtra(MediaViewerActivity.EXTRA_IMAGE_URIS, uris.toTypedArray())
+                .putExtra(MediaViewerActivity.EXTRA_IMAGE_URIS, uris.toTypedArray()),
+            message
+        )
+    }
+
+    // ---- Reactions ----
+
+    /** The message whose picture is open in the viewer (id, isMms). */
+    private var reactingTo: Pair<Long, Boolean>? = null
+
+    private val REQ_VIEWER = 7301
+
+    /** Sent and received messages that are really in the phone (not on
+     *  their way out or scheduled) can be reacted to. */
+    private fun canReact(message: Message): Boolean =
+        SettingsHelper.isShowReactions(this) && message.id >= 0 &&
+            ScheduledSends.idForBubble(message) == null &&
+            message.sendStatus !in setOf("sending", "waiting", "failed") &&
+            !message.mmsDownloadPending && !message.isUnretrievedMms
+
+    /** React: who reacted with what (contact names; picking someone
+     *  else's adds the same, +1), then the emoji to react with. The one
+     *  already sent is marked ✓, and picking it again takes it back. */
+    private fun showReactionPicker(message: Message) {
+        val app = applicationContext
+        Thread {
+            val rows = reactionRows(app, message)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle("React")
+                    .setItems(rows.map { it.label }.toTypedArray()) { _, which ->
+                        rows[which].emoji?.let { sendReaction(message, it) }
+                    }
+                    .show()
+            }
+        }.start()
+    }
+
+    /** The React list's rows for [message], with senders as contact
+     *  names. Off the main thread (contact look-ups). */
+    private fun reactionRows(context: android.content.Context, message: Message): List<ReactionDisplay.Row> =
+        ReactionDisplay.rows(
+            message.reactions,
+            name = { who ->
+                if (who.any { it.isLetter() }) who
+                else ContactHelper.lookupName(context, who) ?: ContactIndex.formatNumber(who)
+            },
+            recent = EmojiUsage.recent(context),
+            canDraw = EmojiUsage::drawable
+        )
+
+    /** Sends the reaction as a text ("👍 to “Hi”", or "Removed 👍 from
+     *  “Hi”" to take it back), the way Google Messages does: iPhones and
+     *  Android phones show it as a reaction. It goes through the normal
+     *  send path, so it gets Sending / Sent / Failed like any message. */
+    private fun sendReaction(message: Message, emoji: String) {
+        val body = MessageReactions.composeFor(message, emoji)
+        // Counts as a use, so it moves up the Recent emoji.
+        if (!body.startsWith("Removed")) EmojiUsage.recordUse(this, emoji)
+        AppLog.event("Reaction", "${if (body.startsWith("Removed")) "removing" else "sending"} $emoji on ${message.id}")
+        PendingSends.send(
+            this, threadId, address.split(","), body, emptyList(),
+            onDone = { error ->
+                if (error != null && !isFinishing && !isDestroyed) Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+            }
         )
     }
 }
