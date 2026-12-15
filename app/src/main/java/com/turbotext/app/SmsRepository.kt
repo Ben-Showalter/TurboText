@@ -1003,7 +1003,9 @@ class SmsRepository(private val context: Context) {
         val videoUri: String? = null,
         val fileUri: String? = null,
         val fileMime: String? = null,
-        val fileName: String? = null
+        val fileName: String? = null,
+        /** Each part's type and size, for the bug report (never its text). */
+        val partTypes: String = ""
     ) {
         val imageUri get() = imageUris.firstOrNull()
         val hasMedia get() = imageUri != null || vcardUri != null || audioUri != null ||
@@ -1019,6 +1021,7 @@ class SmsRepository(private val context: Context) {
         var fileUri: String? = null
         var fileMime: String? = null
         var fileName: String? = null
+        val partTypes = mutableListOf<String>()
         val partUri = android.net.Uri.parse("content://mms/part")
         val cursor = context.contentResolver.query(
             partUri, arrayOf("_id", "ct", "text", "_data", "name", "cl", "fn"),
@@ -1034,6 +1037,7 @@ class SmsRepository(private val context: Context) {
                 // "[Picture message]".
                 val contentType = (it.getString(1) ?: "").substringBefore(';').trim().lowercase()
                 val hasDataFile = it.getString(3) != null
+                partTypes.add(contentType.ifEmpty { "?" } + (if (hasDataFile) "(file)" else ""))
                 when {
                     contentType == "application/smil" -> {
                         // Layout markup, never message content — skip it.
@@ -1043,10 +1047,13 @@ class SmsRepository(private val context: Context) {
                         // spilled to a part file; when "_data" is set the
                         // column is null and the text must be streamed from
                         // the part itself.
+                        // Some phones leave both empty for a caption sent with a file or
+                        // contact card, so read the part itself whenever the column is
+                        // empty (readMmsPartText returns null when there's nothing).
                         val inline = it.getString(2)
-                        val body = if (!inline.isNullOrEmpty()) inline
-                            else if (hasDataFile) readMmsPartText(partId) else null
+                        val body = if (!inline.isNullOrEmpty()) inline else readMmsPartText(partId)
                         if (!body.isNullOrEmpty()) textParts.add(body)
+                        partTypes[partTypes.lastIndex] += ":${body?.length ?: 0}chars"
                     }
                     // Every picture, not just the last one seen — a
                     // multi-photo MMS used to show only one of them.
@@ -1081,13 +1088,17 @@ class SmsRepository(private val context: Context) {
             // Non-critical — the message still displays fine without a sender label.
         }
 
-        return MmsParts(text, imageUris, vcardUri, audioUri, senderAddress, videoUri, fileUri, fileMime, fileName)
+        return MmsParts(text, imageUris, vcardUri, audioUri, senderAddress, videoUri, fileUri, fileMime, fileName,
+            partTypes.joinToString(", "))
     }
 
     /** Notification preview for a received MMS — its text, or a short
      *  description of what's attached. */
     fun mmsPreview(messageId: Long): String {
         val parts = readMmsParts(messageId)
+        // Which parts a received message had (types and text lengths only), so a bug report
+        // shows why a caption or attachment didn't appear.
+        AppLog.event("Mms", "received id=$messageId parts: ${parts.partTypes}")
         return when {
             parts.text.isNotEmpty() -> parts.text
             parts.imageUri != null -> "Picture message"

@@ -39,6 +39,17 @@ class MainActivity : AppCompatActivity() {
     }
     private var observerRegistered = false
 
+    /** A text just arrived (SmsDeliverReceiver already moved its conversation up in
+     *  ConversationListCache): show that at once; the observer's full re-read follows. */
+    private var lastEventList: List<Conversation>? = null
+    private val listEvents = MessageEvents.Listener {
+        if (isFinishing || isDestroyed) return@Listener
+        val cached = ConversationListCache.get() ?: return@Listener
+        if (cached == lastEventList) return@Listener
+        lastEventList = cached
+        adapter.update(cached, this)
+    }
+
     // WRITE_EXTERNAL_STORAGE is declared in the manifest with
     // maxSdkVersion="28" (READ_EXTERNAL_STORAGE now goes to 32, but only
     // the picture picker asks for it there — MediaPickerActivity)
@@ -146,6 +157,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         if (observerRegistered) {
             contentResolver.unregisterContentObserver(messageObserver)
+            MessageEvents.removeListener(listEvents)
             observerRegistered = false
         }
         reloadHandler.removeCallbacks(reloadRunnable)
@@ -165,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         contentResolver.registerContentObserver(
             android.provider.Telephony.Mms.CONTENT_URI, true, messageObserver
         )
+        MessageEvents.addListener(listEvents)
         observerRegistered = true
     }
 
@@ -343,6 +356,7 @@ class MainActivity : AppCompatActivity() {
         val cachedList = ConversationListCache.get()
         if (cachedList != null) {
             adapter.update(cachedList, this)
+            lastEventList = cachedList
             findViewById<android.view.View>(R.id.emptyView).visibility =
                 if (cachedList.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
             android.util.Log.i("TurboTextPerf", "shown from cache instantly: ${System.currentTimeMillis() - startedAt}ms")
@@ -377,6 +391,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed || !refreshGate.isLatest(ticket)) return@runOnUiThread
                 adapter.update(conversations, this)
+                lastEventList = conversations
                 findViewById<android.view.View>(R.id.emptyView).visibility =
                     if (conversations.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
                 android.util.Log.i("TurboTextPerf", "refreshConversations() rendered: ${System.currentTimeMillis() - startedAt}ms")

@@ -44,3 +44,17 @@ TurboTranslate) and open each once.
 | MDM: `voice_server` = `https://api.deepinfra.com/v1/openai`, `speech_model` = `openai/whisper-large-v3-turbo` | Dictation still works | |
 | MDM: clear `voice_server` | Back to the built-in service; dictation works | |
 | Look through every screen | No "DeepInfra" anywhere on the phone | |
+
+## Captions on contact cards and files, emoji highlight, faster incoming texts (2026-12-15)
+
+Not tested on a phone yet.
+
+| What to try | Expected | Result |
+|---|---|---|
+| Receive a contact card with a message | The message shows under "Contact card" | |
+| Receive a file (PDF etc.) with a message | The message shows under the file name | |
+| If the file's message still doesn't show | Save a bug report: it lists that message's parts (`Mms: received id=… parts: …`) | |
+| Open the emoji picker (* past ALL CAPS), Dark and Light | The chosen emoji sits in a colored box with an outline and is a little bigger | |
+| Conversation open, someone texts you | The bubble appears almost at once | |
+| Conversation list open, someone texts you | That conversation jumps to the top, bold, almost at once | |
+| Phone closed or app in the background, someone texts you | Notification, sound and outer screen as before | |

@@ -16,6 +16,16 @@ object MessageCache {
         cache[threadId] = messages
     }
 
+    /** Adds a just-arrived message to a cached thread at once (IncomingUpdate). False when
+     *  the thread isn't cached: it's read in full when opened. */
+    fun addIncoming(threadId: Long, message: Message): Boolean {
+        synchronized(cache) {
+            val existing = cache[threadId] ?: return false
+            cache[threadId] = IncomingUpdate.addMessage(existing, message)
+            return true
+        }
+    }
+
     fun remove(threadId: Long) {
         cache.remove(threadId)
     }

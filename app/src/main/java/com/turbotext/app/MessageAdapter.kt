@@ -440,7 +440,9 @@ class MessageAdapter(private var items: List<Message>, private var hasMore: Bool
             msg.vcardUri != null -> {
                 holder.imageFrame.visibility = View.GONE
                 holder.text.visibility = View.VISIBLE
-                holder.text.text = "📇 Contact card — see Options to import"
+                // The message's own text, when it came with the card, goes below.
+                val caption = if (msg.body.isNotEmpty()) "\n${msg.body}" else ""
+                holder.text.text = highlight("📇 Contact card — see Options to import$caption", theme)
             }
             else -> {
                 holder.imageFrame.visibility = View.GONE

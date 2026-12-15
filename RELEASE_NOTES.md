@@ -61,6 +61,8 @@
   - Pictures are now kept under 600 KB, which every US carrier passes on. Bigger ones were sometimes dropped on the way to someone on another carrier.
 - A delivered picture message stays "Delivered" even when the carrier later sends an "expired" report for it.
 - Group messages: a number wrongly taken for this phone's own is forgotten, so that person's group messages land in the group again. A group message can no longer end up in the sender's private conversation that way.
+- A text that arrives while TurboText is open shows up right away, in the conversation and at the top of the conversation list.
+- A contact card or file sent with a message now shows that message under it.
 
 ### Broadcast lists
 - Import a customer list from a CSV file: Broadcast Lists > + New List from CSV, or Options > Import from CSV on a list. Any column with phone numbers works, with an optional name column (Name, or First Name + Last Name). A header row is optional.
@@ -69,6 +71,7 @@
 
 ### Typing
 - Press * past ALL CAPS for the emoji picker: up to about 500 emojis (only the ones this phone can show) in a grid, by category, with your most-used under Recent. Use the D-pad to move, Left/Right at the edge to change category, and OK to insert. # inserts and keeps the picker open.
+- The emoji picker's highlighted emoji is easier to see: it sits in a colored box with an outline, and is a little bigger.
 
 ### Voice typing and Translate
 - Voice typing and Translate now use DeepInfra instead of Groq. Groq's free limits got too tight.

@@ -136,13 +136,20 @@ class EmojiPickerDialog(
     }
 
     private fun select(newIndex: Int) {
-        cells.getOrNull(index)?.background = null
+        cells.getOrNull(index)?.apply {
+            background = null
+            textSize = 24f
+        }
         index = newIndex
         val cell = cells.getOrNull(index) ?: return
+        // Easy to spot (the owner's request): the theme's accent at about 35% with a solid
+        // accent outline, and the emoji a little bigger. surface2 alone barely showed.
         cell.background = GradientDrawable().apply {
-            setColor(theme.surface2)
+            setColor((theme.accent and 0x00FFFFFF) or (0x59 shl 24))
+            setStroke(dp(2), theme.accent)
             cornerRadius = dp(6).toFloat()
         }
+        cell.textSize = 28f
         // Keep the highlighted row in view.
         scroll.post {
             val row = cell.parent as? View ?: return@post
